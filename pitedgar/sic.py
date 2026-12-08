@@ -55,7 +55,7 @@ class SicExtractionError(RuntimeError):
 
 def quarters_through(today: dt.date) -> list[str]:
     """All FSDS quarter labels from 2009q2 through the last published one."""
-    out = []
+    out: list[str] = []
     y, q = FIRST_QUARTER
     while True:
         quarter_end = dt.date(y, q * 3, 1) + dt.timedelta(days=31)

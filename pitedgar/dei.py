@@ -45,11 +45,7 @@ def _quality(vals: list[float]) -> list[str]:
         if v <= 0:
             flags.append("nonpositive")
             continue
-        window = [
-            x
-            for j, x in enumerate(logs)
-            if x is not None and j != i and abs(j - i) <= NEIGHBOURHOOD
-        ]
+        window = [x for j, x in enumerate(logs) if x is not None and j != i and abs(j - i) <= NEIGHBOURHOOD]
         if window:
             window.sort()
             median = window[len(window) // 2]
