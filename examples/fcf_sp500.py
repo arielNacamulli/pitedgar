@@ -40,13 +40,13 @@ def fetch_sp500_constituents() -> pd.DataFrame:
     df = pd.read_csv(SP500_CSV_URL)
     df.columns = df.columns.str.strip().str.lower().str.replace(" ", "_")
     df["symbol"] = df["symbol"].str.strip().str.upper()
-    df["cik"] = df["cik"].astype(str).str.strip().str.zfill(10)
     elapsed = time.perf_counter() - t0
     print(f"[1] Fetched {len(df)} constituents in {elapsed:.1f}s  (CIKs included — no edgar API needed)")
     return df
 
 
 def build_cik_map_from_csv(df: pd.DataFrame) -> pd.DataFrame:
+    # Any issuer-map shape works: the store pads CIKs and names the index "ticker".
     return df.set_index("symbol")[["cik", "security"]].rename(columns={"security": "name"})
 
 
@@ -63,9 +63,10 @@ def stage_parse(config, cik_map):
 
 def stage_query(config, tickers):
     from pitedgar.query import PitQuery
+    from pitedgar.store import ArtefactStore
 
     t0 = time.perf_counter()
-    q = PitQuery(config.data_dir / "pit_financials.parquet")
+    q = PitQuery(ArtefactStore.from_config(config).financials_path)
 
     today = pd.Timestamp.today()
     quarters = pd.date_range(end=today, periods=20, freq="QE")
@@ -118,6 +119,7 @@ def main():
     args = parser.parse_args()
 
     from pitedgar.config import PitEdgarConfig
+    from pitedgar.store import ArtefactStore
 
     config = PitEdgarConfig(
         edgar_identity=args.identity,
@@ -131,8 +133,7 @@ def main():
     constituents = fetch_sp500_constituents()
     tickers = constituents["symbol"].tolist()
 
-    cik_map = build_cik_map_from_csv(constituents)
-    cik_map.to_parquet(config.data_dir / "ticker_cik_map.parquet")
+    cik_map = ArtefactStore.from_config(config).write_issuer_map(build_cik_map_from_csv(constituents))
     print(f"[2] CIK map saved: {len(cik_map)} entries (instant — from CSV)")
 
     if not args.skip_parse:

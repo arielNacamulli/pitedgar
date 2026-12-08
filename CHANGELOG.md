@@ -15,12 +15,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   zips discarded). All forms kept with a `form` column; invalid SICs and
   same-day conflicts counted in `pit_sic.report.json`, never silently
   dropped. Decision record in `pitedgar/sic.py` and issue #40.
+- **`pitedgar.store.ArtefactStore`**: the data directory as one module. It owns
+  every artefact file name (the layout is unchanged), typed atomic reads and
+  writes for each artefact, and errors that name the step producing a missing
+  file. Not exported from the top-level `pitedgar` package yet.
+- **One issuer-map shape**: ticker-indexed DataFrame, `cik` as a 10-digit
+  string. `pitedgar.store.normalize_issuer_map` turns any shape in circulation
+  (ticker as index or column, integer or unpadded CIKs) into it;
+  `pitedgar.util.normalize_cik` is the single CIK-padding rule.
+- **`pit_financials.parquet` records what it was derived from** in its parquet
+  footer (key `pitedgar.provenance`): the issuers, the parse settings, the
+  SHA-256 of the bulk ZIP, the pitedgar version. Columns are unchanged.
+
+### Changed
+- **`parse_all` / `pitedgar build` re-parse a stale master** instead of
+  returning any existing `pit_financials.parquet`. Stale means: the issuer map
+  has a ticker (or a ticker→CIK pair) the master was not built for, the
+  concepts/forms/scale-correction/lossy-alias settings differ, or
+  `companyfacts.zip` changed. A request for a subset of the master's issuers is
+  still served from it. A master without a provenance record (built by ≤ 0.4.0
+  or by hand) is reused as before, with a warning; `--force` / `force=True`
+  still always re-parses.
+- `parse_all` accepts the issuer map with ticker as a column and with integer
+  or unpadded CIKs (these used to look for `CIK320193.json` and parse nothing).
+- `pitedgar build` no longer requires `--identity`: it runs offline. The option
+  is still accepted, and still checked, so existing scripts keep working.
+- `pitedgar sic` checks `--identity` with the same rule as `map` and `fetch`,
+  before any request (it used to send whatever it was given).
+- `pitedgar dei --map-parquet` must point to an existing file; it used to fall
+  back silently to `pit_financials.parquet`. The map may hold tickers as a
+  column or as the index.
+- `pitedgar.sic.build_pit_sic` raises `SicExtractionError` on a non-numeric CIK
+  in `sub.txt` instead of zero-padding it as text.
+- `build_cik_map`'s docstring now flags that its `sic` column is the issuer's
+  SIC on the day the ticker was resolved (look-ahead if used historically);
+  use `pit_sic.parquet` for industry as of a date. The column is unchanged.
 
 ### Fixed
 - **`pitedgar dei` crashed on its default issuer map**: `ticker_map_from_financials`
   read `ticker_cik_map.parquet` with `columns=["ticker", "cik"]`; pandas restores
   `ticker` as the index there, so the row loop raised `AttributeError`. Only the
   fallback to `pit_financials.parquet` worked. Both files are now read correctly.
+- Every pipeline write (issuer map, master, dei shares, PIT SIC and its report)
+  is atomic: `.tmp` sidecar plus rename.
 
 ## [0.4.0] - 2026-04-25
 

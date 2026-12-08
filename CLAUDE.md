@@ -38,7 +38,9 @@ This is a 4-stage point-in-time financial data pipeline for SEC EDGAR data. "Poi
 
 **`config.py`** — `PitEdgarConfig` (Pydantic model) is the single config object threaded through all stages. Contains `DEFAULT_CONCEPTS` (16 XBRL metrics) and `DEFAULT_FORMS` (`["10-K", "10-Q"]`).
 
-**`cli.py`** — Click-based CLI wrapping the 4 pipeline stages. All commands share `--data-dir` and `--identity` (SEC User-Agent string, required by EDGAR).
+**`store.py`** — `ArtefactStore` is the data directory: the only place that knows artefact file names (layout in its module docstring), reads and writes each artefact atomically, and decides whether a cached `pit_financials.parquet` is current (from the provenance recorded in its parquet footer). The issuer map has one shape everywhere: ticker-indexed, `cik` as a 10-digit string (`normalize_issuer_map`; CIK padding is `util.normalize_cik`). New stages read and write through the store; never hardcode a file name.
+
+**`cli.py`** — Click-based CLI wrapping the pipeline stages, plus `dei` and `sic`. All commands take `--data-dir`; those that contact SEC (`map`, `fetch`, `sic`) take `--identity` (SEC User-Agent string), validated by `PitEdgarConfig`. A missing artefact surfaces as an `ArtefactMissingError` naming the step to run.
 
 **Data flow:** `data/ticker_cik_map.parquet` → `data/companyfacts/*.json` → `data/pit_financials.parquet`
 

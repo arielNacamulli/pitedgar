@@ -69,12 +69,16 @@ pitedgar map --tickers tickers.txt --identity "Name name@email.com"
 # Download bulk ZIP
 pitedgar fetch --identity "Name name@email.com"
 
-# Parse to parquet
-pitedgar build --identity "Name name@email.com"
+# Parse to parquet (offline; re-parses only when the map or settings changed)
+pitedgar build
 
 # Query a single value
 pitedgar query --ticker AAPL --concept us-gaap:Revenues --as-of 2023-06-30
 ```
+
+Everything lives under `--data-dir` (default `./data`); `pitedgar.store`
+documents the layout (`ticker_cik_map.parquet`, `companyfacts/`,
+`pit_financials.parquet`, `dei_shares.parquet`, `pit_sic.parquet`, …).
 
 ---
 
