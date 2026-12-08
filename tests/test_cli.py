@@ -390,3 +390,37 @@ def test_help_works(runner):
     assert "fetch" in result.output
     assert "build" in result.output
     assert "query" in result.output
+
+
+# --- dei -------------------------------------------------------------------
+
+
+def _dei_facts(*vals):
+    shares = [
+        {"end": f"20{10 + i}-03-31", "val": v, "form": "10-Q", "filed": f"20{10 + i}-04-20"}
+        for i, v in enumerate(vals)
+    ]
+    return {"facts": {"dei": {"EntityCommonStockSharesOutstanding": {"units": {"shares": shares}}}}}
+
+
+def _seed_companyfacts(data_dir, payloads):
+    facts_dir = data_dir / "companyfacts"
+    facts_dir.mkdir(parents=True, exist_ok=True)
+    for cik, payload in payloads.items():
+        (facts_dir / f"CIK{cik}.json").write_text(json.dumps(payload))
+    return facts_dir
+
+
+def test_dei_reads_the_map_written_by_pitedgar_map(runner, tmp_path):
+    _seed_companyfacts(tmp_path, {"0000320193": _dei_facts(100.0, 101.0)})
+    pd.DataFrame({"cik": ["0000320193"]}, index=pd.Index(["AAPL"], name="ticker")).to_parquet(
+        tmp_path / "ticker_cik_map.parquet"
+    )
+
+    result = runner.invoke(cli, ["dei", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    out = pd.read_parquet(tmp_path / "dei_shares.parquet")
+    assert out["cticker"].tolist() == ["AAPL", "AAPL"]
+    assert out["val"].tolist() == [100.0, 101.0]
+    assert "2 rows for 1 issuers" in result.output

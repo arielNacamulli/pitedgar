@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same-day conflicts counted in `pit_sic.report.json`, never silently
   dropped. Decision record in `pitedgar/sic.py` and issue #40.
 
+### Fixed
+- **`pitedgar dei` crashed on its default issuer map**: `ticker_map_from_financials`
+  read `ticker_cik_map.parquet` with `columns=["ticker", "cik"]`; pandas restores
+  `ticker` as the index there, so the row loop raised `AttributeError`. Only the
+  fallback to `pit_financials.parquet` worked. Both files are now read correctly.
+
 ## [0.4.0] - 2026-04-25
 
 Adversarial-review hardening pass: correctness fixes (PIT, scale, aliases),

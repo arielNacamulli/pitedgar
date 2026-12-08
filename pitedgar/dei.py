@@ -102,8 +102,11 @@ def extract_dei_shares(
 
 
 def ticker_map_from_financials(pit_financials_path: str | Path) -> dict[str, str]:
-    """cik -> ticker from an existing pit_financials.parquet (first ticker wins)."""
-    pairs = pd.read_parquet(pit_financials_path, columns=["ticker", "cik"]).drop_duplicates()
+    """cik -> ticker from pit_financials.parquet or ticker_cik_map.parquet (first ticker wins)."""
+    pairs = pd.read_parquet(pit_financials_path, columns=["ticker", "cik"])
+    if "ticker" not in pairs.columns:  # ticker_cik_map.parquet stores ticker as the index
+        pairs = pairs.reset_index()
+    pairs = pairs.drop_duplicates()
     out: dict[str, str] = {}
     for r in pairs.itertuples():
         cik = str(r.cik).zfill(10)
