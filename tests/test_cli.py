@@ -424,3 +424,133 @@ def test_dei_reads_the_map_written_by_pitedgar_map(runner, tmp_path):
     assert out["cticker"].tolist() == ["AAPL", "AAPL"]
     assert out["val"].tolist() == [100.0, 101.0]
     assert "2 rows for 1 issuers" in result.output
+
+
+def test_dei_falls_back_to_pit_financials_for_issuers(runner, tmp_path):
+    _seed_companyfacts(tmp_path, {"0000320193": _dei_facts(100.0)})
+    pd.DataFrame(
+        {"ticker": ["AAPL", "AAPL"], "cik": ["0000320193", "0000320193"], "val": [1.0, 2.0]}
+    ).to_parquet(tmp_path / "pit_financials.parquet", index=False)
+
+    result = runner.invoke(cli, ["dei", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert pd.read_parquet(tmp_path / "dei_shares.parquet")["cticker"].tolist() == ["AAPL"]
+
+
+def test_dei_explicit_paths(runner, tmp_path):
+    facts = tmp_path / "elsewhere" / "facts"
+    facts.mkdir(parents=True)
+    (facts / "CIK0000320193.json").write_text(json.dumps(_dei_facts(5.0, 6.0, 7.0)))
+    # a user-supplied map with ticker as a column and an unpadded integer CIK
+    map_path = tmp_path / "my_map.parquet"
+    pd.DataFrame({"ticker": ["AAPL"], "cik": [320193]}).to_parquet(map_path, index=False)
+    out = tmp_path / "out" / "shares.parquet"
+    out.parent.mkdir()
+
+    result = runner.invoke(
+        cli,
+        [
+            "dei",
+            "--data-dir",
+            str(tmp_path),
+            "--facts-dir",
+            str(facts),
+            "--map-parquet",
+            str(map_path),
+            "--out",
+            str(out),
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    df = pd.read_parquet(out)
+    assert df["cik"].tolist() == ["0000320193"] * 3
+    assert not (tmp_path / "dei_shares.parquet").exists()
+    assert str(out) in result.output
+
+
+def test_dei_fails_helpfully_without_companyfacts(runner, tmp_path):
+    result = runner.invoke(cli, ["dei", "--data-dir", str(tmp_path)])
+    assert result.exit_code != 0
+    assert "companyfacts" in result.output
+    assert "pitedgar fetch" in result.output
+
+
+def test_dei_fails_helpfully_without_an_issuer_map(runner, tmp_path):
+    _seed_companyfacts(tmp_path, {})
+    result = runner.invoke(cli, ["dei", "--data-dir", str(tmp_path)])
+    assert result.exit_code != 0
+    assert "ticker_cik_map.parquet" in result.output
+    assert "pit_financials.parquet" in result.output
+
+
+# --- sic -------------------------------------------------------------------
+
+
+def _fake_fsds(monkeypatch):
+    """Serve every FSDS quarter from memory: CIK 816761 moves from SIC 3571 to 7372 in 2018q1."""
+    import zipfile
+
+    from pitedgar import sic as sic_mod
+
+    calls = []
+
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, content):
+            self.content = content
+
+    def fake_get(url, headers=None, timeout=None):
+        calls.append(headers)
+        quarter = url.rsplit("/", 1)[-1].removesuffix(".zip")
+        year, q = int(quarter[:4]), int(quarter[-1])
+        sic = "7372" if (year, q) >= (2018, 1) else "3571"
+        filed = f"{year}{q * 3:02d}15"
+        sub = f"adsh\tcik\tname\tsic\tform\tfiled\n{quarter}-1\t816761\tTERADATA\t{sic}\t10-Q\t{filed}\n"
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("sub.txt", sub)
+        return _Resp(buf.getvalue())
+
+    monkeypatch.setattr(sic_mod.requests, "get", fake_get)
+    return calls
+
+
+def test_sic_builds_the_pit_series_under_the_data_dir(runner, tmp_path, monkeypatch):
+    calls = _fake_fsds(monkeypatch)
+
+    result = runner.invoke(cli, ["sic", "--identity", "Test test@example.com", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    assert calls
+    assert all(h == {"User-Agent": "Test test@example.com"} for h in calls)
+    assert (tmp_path / "fsds" / "sub_2009q2.parquet").exists()
+    df = pd.read_parquet(tmp_path / "pit_sic.parquet")
+    assert df.loc[df["filed"] < "2018-01-01", "sic"].unique().tolist() == [3571]
+    assert df.loc[df["filed"] >= "2018-01-01", "sic"].unique().tolist() == [7372]
+    report = json.loads((tmp_path / "pit_sic.report.json").read_text())
+    assert report["ciks_with_sic_changes"] == 1
+    assert "CIKs with SIC changes: 1" in result.output
+
+    # published quarters are immutable: a second run reuses every cached slice
+    calls.clear()
+    again = runner.invoke(cli, ["sic", "--identity", "Test test@example.com", "--data-dir", str(tmp_path)])
+    assert again.exit_code == 0, again.output
+    assert calls == []
+
+
+def test_sic_out_option_moves_series_and_report(runner, tmp_path, monkeypatch):
+    _fake_fsds(monkeypatch)
+    out = tmp_path / "custom" / "sic.parquet"
+    out.parent.mkdir()
+
+    result = runner.invoke(
+        cli, ["sic", "--identity", "Test test@example.com", "--data-dir", str(tmp_path), "--out", str(out)]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert out.exists()
+    assert (tmp_path / "custom" / "sic.report.json").exists()
+    assert not (tmp_path / "pit_sic.parquet").exists()
