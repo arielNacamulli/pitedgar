@@ -554,3 +554,104 @@ def test_sic_out_option_moves_series_and_report(runner, tmp_path, monkeypatch):
     assert out.exists()
     assert (tmp_path / "custom" / "sic.report.json").exists()
     assert not (tmp_path / "pit_sic.parquet").exists()
+
+
+def test_sic_rejects_a_malformed_identity_before_any_request(runner, tmp_path, monkeypatch):
+    calls = _fake_fsds(monkeypatch)
+
+    result = runner.invoke(cli, ["sic", "--identity", "not-an-identity", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code != 0
+    assert "identity" in result.output.lower()
+    assert calls == []
+
+
+# --- build runs offline ----------------------------------------------------
+
+
+def test_build_does_not_need_an_identity(runner, tmp_path):
+    pd.DataFrame({"cik": ["0000320193"]}, index=pd.Index(["AAPL"], name="ticker")).to_parquet(
+        tmp_path / "ticker_cik_map.parquet"
+    )
+    _seed_companyfacts(
+        tmp_path,
+        {
+            "0000320193": {
+                "facts": {
+                    "us-gaap": {
+                        "Revenues": {
+                            "units": {
+                                "USD": [
+                                    {
+                                        "start": "2022-01-01",
+                                        "end": "2022-12-31",
+                                        "filed": "2023-02-01",
+                                        "val": 1.0e9,
+                                        "form": "10-K",
+                                        "accn": "A1",
+                                    }
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    )
+
+    result = runner.invoke(cli, ["build", "--data-dir", str(tmp_path), "--workers", "1"])
+
+    assert result.exit_code == 0, result.output
+    assert pd.read_parquet(tmp_path / "pit_financials.parquet")["ticker"].tolist() == ["AAPL"]
+
+
+def _revenue_facts(val):
+    return {
+        "facts": {
+            "us-gaap": {
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {
+                                "start": "2022-01-01",
+                                "end": "2022-12-31",
+                                "filed": "2023-02-01",
+                                "val": val,
+                                "form": "10-K",
+                                "accn": "A1",
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    }
+
+
+def test_build_picks_up_tickers_that_map_added(runner, tmp_path, mocker):
+    import pitedgar.mapping as mapping_mod
+
+    def company(ticker):
+        c = mocker.MagicMock()
+        c.cik = {"AAPL": 320193, "MSFT": 789019}[ticker]
+        c.name, c.sic, c.fiscal_year_end, c.exchange = ticker, "3571", "12-31", "NASDAQ"
+        return c
+
+    mocker.patch.object(mapping_mod.edgar, "set_identity")
+    mocker.patch.object(mapping_mod.edgar, "Company", side_effect=company)
+    mocker.patch.object(mapping_mod.time, "sleep")
+    _seed_companyfacts(tmp_path, {"0000320193": _revenue_facts(1.0e9), "0000789019": _revenue_facts(2.0e9)})
+    tickers = tmp_path / "tickers.txt"
+    common = ["--data-dir", str(tmp_path)]
+    identity = ["--identity", "Test test@example.com"]
+
+    tickers.write_text("AAPL\n")
+    assert runner.invoke(cli, ["map", "--tickers", str(tickers), *identity, *common]).exit_code == 0
+    assert runner.invoke(cli, ["build", "-j", "1", *common]).exit_code == 0
+
+    tickers.write_text("AAPL\nMSFT\n")
+    assert runner.invoke(cli, ["map", "--tickers", str(tickers), *identity, *common]).exit_code == 0
+    result = runner.invoke(cli, ["build", "-j", "1", *common])
+
+    assert result.exit_code == 0, result.output
+    assert sorted(pd.read_parquet(tmp_path / "pit_financials.parquet")["ticker"].unique()) == ["AAPL", "MSFT"]

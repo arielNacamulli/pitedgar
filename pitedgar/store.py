@@ -38,15 +38,17 @@ import json
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 from loguru import logger
 
-from pitedgar.config import PitEdgarConfig
 from pitedgar.util import normalize_cik
+
+if TYPE_CHECKING:  # config takes its facts_dir default from the store
+    from pitedgar.config import PitEdgarConfig
 
 
 class ArtefactMissingError(FileNotFoundError):

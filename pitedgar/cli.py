@@ -11,24 +11,36 @@ from pitedgar.downloader import download_bulk
 from pitedgar.mapping import build_cik_map
 from pitedgar.parser import parse_all
 from pitedgar.query import PitQuery
+from pitedgar.store import ArtefactMissingError, ArtefactStore, cik_to_ticker, load_issuer_map
 from pitedgar.util import normalize_ticker
+
+# `build` never contacts SEC, but PitEdgarConfig requires an identity; this one is never sent.
+_OFFLINE_IDENTITY = "pitedgar offline@localhost.invalid"
 
 
 def _build_config(identity: str, data_dir: str) -> PitEdgarConfig:
-    """Build a PitEdgarConfig, translating validation errors into a Click usage error."""
+    """Build a PitEdgarConfig, translating validation errors into a Click usage error.
+
+    Every command that talks to SEC goes through here, so the identity is
+    checked by one rule (``PitEdgarConfig``'s) before any request.
+    """
     try:
         return PitEdgarConfig(edgar_identity=identity, data_dir=Path(data_dir))
     except ValidationError as exc:
         raise click.UsageError(f"Invalid configuration: {exc}") from exc
 
 
-def _require_file(path: Path, *, hint: str) -> None:
-    """Raise a Click error if *path* does not exist, pointing users at the missing step."""
-    if not path.exists():
-        raise click.ClickException(f"Required file not found: {path}\n{hint}")
+class _Cli(click.Group):
+    """Turns a missing artefact into a one-line error that names the step to run."""
+
+    def invoke(self, ctx: click.Context) -> object:
+        try:
+            return super().invoke(ctx)
+        except ArtefactMissingError as exc:
+            raise click.ClickException(str(exc)) from exc
 
 
-@click.group()
+@click.group(cls=_Cli)
 def cli() -> None:
     """pitedgar — SEC EDGAR point-in-time financial data pipeline."""
 
@@ -57,7 +69,7 @@ def cmd_map(tickers_file: str, identity: str, data_dir: str, force: bool) -> Non
         raise click.ClickException(f"Tickers file {tickers_file!r} is empty.")
     config = _build_config(identity, data_dir)
     cik_map = build_cik_map(tickers, config, force=force)
-    click.echo(f"Mapped {len(cik_map)} tickers → {config.data_dir / 'ticker_cik_map.parquet'}")
+    click.echo(f"Mapped {len(cik_map)} tickers → {ArtefactStore.from_config(config).issuer_map_path}")
 
 
 @cli.command("fetch")
@@ -72,10 +84,17 @@ def cmd_fetch(force: bool, identity: str, data_dir: str) -> None:
 
 
 @cli.command("build")
-@click.option("--identity", required=True, help='SEC identity string, e.g. "Name name@email.com".')
+@click.option(
+    "--identity",
+    default=None,
+    help="Not needed: build runs offline. Still accepted (and checked) for existing scripts.",
+)
 @click.option("--data-dir", default="./data", show_default=True)
 @click.option(
-    "--force", is_flag=True, default=False, help="Re-parse even if pit_financials.parquet already exists."
+    "--force",
+    is_flag=True,
+    default=False,
+    help="Re-parse even if pit_financials.parquet is current for the map and settings.",
 )
 @click.option(
     "--workers",
@@ -85,12 +104,10 @@ def cmd_fetch(force: bool, identity: str, data_dir: str) -> None:
     default=None,
     help="Number of worker processes for parallel parsing. Default: all CPU cores. Use 1 for serial.",
 )
-def cmd_build(identity: str, data_dir: str, force: bool, workers: int | None) -> None:
+def cmd_build(identity: str | None, data_dir: str, force: bool, workers: int | None) -> None:
     """Parse all local JSON facts into the master PIT parquet."""
-    config = _build_config(identity, data_dir)
-    cik_map_path = config.data_dir / "ticker_cik_map.parquet"
-    _require_file(cik_map_path, hint="Run `pitedgar map` first to create it.")
-    cik_map = pd.read_parquet(cik_map_path)
+    config = _build_config(identity or _OFFLINE_IDENTITY, data_dir)
+    cik_map = ArtefactStore.from_config(config).read_issuer_map()
     master = parse_all(config, cik_map, force=force, n_workers=workers)
     click.echo(f"Built master parquet: {len(master):,} rows")
 
@@ -101,25 +118,20 @@ def cmd_build(identity: str, data_dir: str, force: bool, workers: int | None) ->
 @click.option(
     "--map-parquet",
     default=None,
-    help="Parquet with (ticker, cik) columns for the issuer map "
+    type=click.Path(exists=True, dir_okay=False),
+    help="Parquet with tickers (column or index) and CIKs for the issuer map "
     "(default: <data-dir>/ticker_cik_map.parquet, else pit_financials.parquet).",
 )
 @click.option("--out", default=None, help="Output path (default: <data-dir>/dei_shares.parquet).")
 def cmd_dei(data_dir: str, facts_dir: str | None, map_parquet: str | None, out: str | None) -> None:
     """Extract dei cover-page share counts with per-fact quality flags."""
-    from pitedgar.dei import extract_dei_shares, ticker_map_from_financials  # noqa: PLC0415
+    from pitedgar.dei import extract_dei_shares  # noqa: PLC0415
 
-    base = Path(data_dir)
-    facts = Path(facts_dir) if facts_dir else base / "companyfacts"
-    _require_file(facts, hint="Run `pitedgar fetch` first to download companyfacts.")
-    map_path = Path(map_parquet) if map_parquet else base / "ticker_cik_map.parquet"
-    if not map_path.exists():
-        map_path = base / "pit_financials.parquet"
-    _require_file(map_path, hint="Need ticker_cik_map.parquet or pit_financials.parquet for tickers.")
-    tick_map = ticker_map_from_financials(map_path)
-    df = extract_dei_shares(facts, tick_map)
-    out_path = Path(out) if out else base / "dei_shares.parquet"
-    df.to_parquet(out_path, index=False)
+    store = ArtefactStore(data_dir, facts_dir=facts_dir)
+    facts = store.require(store.facts_dir)
+    issuers = load_issuer_map(map_parquet) if map_parquet else store.known_issuers()
+    df = extract_dei_shares(facts, cik_to_ticker(issuers))
+    out_path = store.write_dei_shares(df, dest=out)
     by_q = df["quality"].value_counts().to_dict() if len(df) else {}
     n_issuers = df["cticker"].nunique() if len(df) else 0
     click.echo(f"dei_shares: {len(df):,} rows for {n_issuers} issuers")
@@ -134,14 +146,14 @@ def cmd_dei(data_dir: str, facts_dir: str | None, map_parquet: str | None, out: 
 @click.option("--force", is_flag=True, default=False, help="Re-download all FSDS quarters.")
 def cmd_sic(identity: str, data_dir: str, out: str | None, force: bool) -> None:
     """Build the PIT SIC series from the SEC Financial Statement Data Sets."""
-    from pitedgar.sic import build_pit_sic, download_fsds_quarters, write_outputs  # noqa: PLC0415
+    from pitedgar.sic import build_pit_sic, download_fsds_quarters  # noqa: PLC0415
 
-    base = Path(data_dir)
+    config = _build_config(identity, data_dir)
+    store = ArtefactStore.from_config(config)
     click.echo("Ensuring FSDS quarterly slices (immutable once published)...")
-    paths = download_fsds_quarters(base / "fsds", identity, force=force, progress=True)
+    paths = download_fsds_quarters(store.fsds_dir, config.edgar_identity, force=force, progress=True)
     df, report = build_pit_sic(paths)
-    out_path = Path(out) if out else base / "pit_sic.parquet"
-    write_outputs(df, report, out_path)
+    out_path = store.write_pit_sic(df, report, dest=out)
     click.echo(
         f"pit_sic: {report['rows']:,} rows, {report['ciks']:,} CIKs, "
         f"filed {report['filed_span'][0]} -> {report['filed_span'][1]}"
@@ -169,8 +181,8 @@ def cmd_sic(identity: str, data_dir: str, out: str | None, force: bool) -> None:
 )
 def cmd_query(ticker: str, concept: str, as_of: str, data_dir: str, fmt: str) -> None:
     """Query the latest PIT value for a ticker/concept as of a date."""
-    parquet_path = Path(data_dir) / "pit_financials.parquet"
-    _require_file(parquet_path, hint="Run `pitedgar build` first to create it.")
+    store = ArtefactStore(data_dir)
+    parquet_path = store.require(store.financials_path)
     try:
         as_of_ts = pd.Timestamp(as_of)
     except ValueError as exc:

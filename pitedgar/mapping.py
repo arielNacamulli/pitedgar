@@ -8,7 +8,8 @@ import pandas as pd
 from loguru import logger
 
 from pitedgar.config import PitEdgarConfig
-from pitedgar.util import normalize_ticker
+from pitedgar.store import ArtefactStore
+from pitedgar.util import normalize_cik, normalize_ticker
 
 # Exceptions we expect edgartools to raise for unresolvable tickers (delisted,
 # typos, historical symbols). Anything outside this set — network/auth/parse
@@ -58,39 +59,27 @@ def _fetch_company_with_retry(ticker: str) -> Any:
     raise last_exc  # type: ignore[misc]
 
 
-def _write_parquet_atomic(df: pd.DataFrame, dest_path) -> None:
-    """Write *df* to *dest_path* via a .tmp sidecar + atomic rename.
-
-    Prevents a crash mid-write from leaving a truncated parquet file behind
-    that a later run would then try to read and fail on.
-    """
-    tmp_path = dest_path.with_suffix(dest_path.suffix + ".tmp")
-    try:
-        df.to_parquet(tmp_path)
-        tmp_path.replace(dest_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-
-
 def build_cik_map(tickers: list[str], config: PitEdgarConfig, force: bool = False) -> pd.DataFrame:
     """Resolve a list of tickers to CIK numbers via edgartools.
 
-    Saves the result to data_dir/ticker_cik_map.parquet.
+    Saves the result as the store's issuer map (``ticker_cik_map.parquet``).
     Returns a DataFrame indexed by ticker with columns:
         cik, name, sic, fiscal_year_end, exchange
 
-    If the parquet cache already exists, only resolves tickers not yet present.
+    ``sic`` is the issuer's SIC *as of the day the ticker was resolved*, not as
+    of any past date: using it in a backtest is look-ahead. For industry as of
+    a date use the PIT series built by ``pitedgar sic`` (``pit_sic.parquet``).
+
+    If the map already exists, only resolves tickers not yet present.
     Pass force=True to re-resolve all tickers from scratch.
     """
     edgar.set_identity(config.edgar_identity)
     config.ensure_dirs()
-
-    out_path = config.data_dir / "ticker_cik_map.parquet"
+    store = ArtefactStore.from_config(config)
 
     existing_df = pd.DataFrame()
-    if not force and out_path.exists():
-        existing_df = pd.read_parquet(out_path)
+    if not force and store.issuer_map_path.exists():
+        existing_df = store.read_issuer_map()
         logger.info(f"Loaded existing CIK map: {len(existing_df)} tickers cached")
 
     tickers_upper = [normalize_ticker(t) for t in tickers]
@@ -111,10 +100,13 @@ def build_cik_map(tickers: list[str], config: PitEdgarConfig, force: bool = Fals
         try:
             company = _fetch_company_with_retry(ticker)
             cik = company.cik
-            if not isinstance(cik, int) or cik < 0 or cik > 9_999_999_999:
+            try:
+                if not isinstance(cik, int):  # edgartools returns int; anything else is drift
+                    raise ValueError(cik)
+                cik_padded = normalize_cik(cik)
+            except ValueError:
                 logger.warning(f"Invalid CIK for ticker {ticker!r}: {cik!r} (skipping)")
                 continue
-            cik_padded = f"{cik:010d}"
             records.append(
                 {
                     "ticker": ticker,
@@ -171,6 +163,6 @@ def build_cik_map(tickers: list[str], config: PitEdgarConfig, force: bool = Fals
 
     df = pd.concat([existing_df, new_df]) if not existing_df.empty else new_df
 
-    _write_parquet_atomic(df, out_path)
-    logger.info(f"CIK map saved: {out_path} ({len(df)} rows, {len(new_df)} new)")
+    df = store.write_issuer_map(df)
+    logger.info(f"CIK map saved: {store.issuer_map_path} ({len(df)} rows, {len(new_df)} new)")
     return df

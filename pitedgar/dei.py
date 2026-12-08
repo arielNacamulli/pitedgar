@@ -32,6 +32,9 @@ from pathlib import Path
 
 import pandas as pd
 
+from pitedgar.store import cik_to_ticker, load_issuer_map
+from pitedgar.util import normalize_cik
+
 CONCEPT = "EntityCommonStockSharesOutstanding"
 OUTLIER_LOG10 = 1.5  # ~30x from the rolling neighbourhood median
 NEIGHBOURHOOD = 5  # facts on each side
@@ -68,8 +71,12 @@ def extract_dei_shares(
     """
     companyfacts_dir = Path(companyfacts_dir)
     rows: list[dict] = []
-    for cik, ticker in sorted(ticker_by_cik.items()):
-        path = companyfacts_dir / f"CIK{cik.zfill(10)}.json"
+    for raw_cik, ticker in sorted(ticker_by_cik.items()):
+        try:
+            cik = normalize_cik(raw_cik)
+        except ValueError:
+            continue
+        path = companyfacts_dir / f"CIK{cik}.json"
         if not path.exists():
             continue
         try:
@@ -85,7 +92,7 @@ def extract_dei_shares(
             rows.append(
                 {
                     "cticker": ticker,
-                    "cik": cik.zfill(10),
+                    "cik": cik,
                     "filed": f["filed"],
                     "end": f.get("end"),
                     "val": float(f["val"]),
@@ -102,16 +109,12 @@ def extract_dei_shares(
 
 
 def ticker_map_from_financials(pit_financials_path: str | Path) -> dict[str, str]:
-    """cik -> ticker from pit_financials.parquet or ticker_cik_map.parquet (first ticker wins)."""
-    pairs = pd.read_parquet(pit_financials_path, columns=["ticker", "cik"])
-    if "ticker" not in pairs.columns:  # ticker_cik_map.parquet stores ticker as the index
-        pairs = pairs.reset_index()
-    pairs = pairs.drop_duplicates()
-    out: dict[str, str] = {}
-    for r in pairs.itertuples():
-        cik = str(r.cik).zfill(10)
-        out.setdefault(cik, str(r.ticker))
-    return out
+    """cik -> ticker from pit_financials.parquet or ticker_cik_map.parquet (first ticker wins).
+
+    Any parquet holding tickers (column or index) and CIKs works; see
+    :func:`pitedgar.store.load_issuer_map`.
+    """
+    return cik_to_ticker(load_issuer_map(pit_financials_path))
 
 
 __all__ = ["extract_dei_shares", "ticker_map_from_financials"]

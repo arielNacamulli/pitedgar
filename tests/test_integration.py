@@ -210,16 +210,18 @@ def test_build_is_atomic_under_simulated_crash(pipeline_dirs, mocker):
 
     out_path = pipeline_dirs / "pit_financials.parquet"
 
-    # Sabotage pandas.DataFrame.to_parquet so it raises AFTER writing to the
-    # temp sidecar — mirror a real disk-full / SIGTERM failure.
-    real_to_parquet = pd.DataFrame.to_parquet
+    # Sabotage the parquet writer so it raises AFTER writing to the temp
+    # sidecar — mirror a real disk-full / SIGTERM failure.
+    import pyarrow.parquet as pq
 
-    def exploding_to_parquet(self, path, *args, **kwargs):
+    real_write_table = pq.write_table
+
+    def exploding_write_table(table, where, *args, **kwargs):
         # Actually write, then blow up — ensures the temp file exists first.
-        real_to_parquet(self, path, *args, **kwargs)
+        real_write_table(table, where, *args, **kwargs)
         raise OSError("simulated disk-full")
 
-    mocker.patch.object(pd.DataFrame, "to_parquet", exploding_to_parquet)
+    mocker.patch.object(pq, "write_table", exploding_write_table)
 
     with pytest.raises(OSError, match="simulated disk-full"):
         parse_all(config, cik_map, force=True)

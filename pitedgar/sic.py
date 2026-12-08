@@ -34,12 +34,14 @@ from __future__ import annotations
 
 import datetime as dt
 import io
-import json
 import zipfile
 from pathlib import Path
 
 import pandas as pd
 import requests
+
+from pitedgar.store import _write_frame_and_report
+from pitedgar.util import normalize_cik
 
 FSDS_URL = "https://www.sec.gov/files/dera/data/financial-statement-data-sets/{quarter}.zip"
 FIRST_QUARTER = (2009, 2)  # the series starts at 2009q2
@@ -137,7 +139,11 @@ def build_pit_sic(slice_paths: list[Path]) -> tuple[pd.DataFrame, dict]:
     report["dropped_missing_or_invalid_sic"] = int(bad_sic.sum())
     df = df[~bad_sic].copy()
     df["sic"] = df["sic_num"].astype(int)
-    df["cik"] = df["cik"].str.zfill(10)
+    try:
+        padded = {c: normalize_cik(c) for c in df["cik"].unique()}
+    except ValueError as exc:
+        raise SicExtractionError(f"sub.txt layout changed: {exc}") from exc
+    df["cik"] = df["cik"].map(padded)
     df["filed"] = pd.to_datetime(df["filed"], format="%Y%m%d")
 
     # same-day duplicates: keep the latest accession; count real conflicts
@@ -158,7 +164,7 @@ def build_pit_sic(slice_paths: list[Path]) -> tuple[pd.DataFrame, dict]:
 def sic_as_of(pit_sic: pd.DataFrame, cik: str, as_of: dt.date | str) -> int | None:
     """The SIC in force for ``cik`` as of a date (filed-date semantics)."""
     ts = pd.Timestamp(as_of)
-    sub = pit_sic[(pit_sic["cik"] == str(cik).zfill(10)) & (pit_sic["filed"] <= ts)]
+    sub = pit_sic[(pit_sic["cik"] == normalize_cik(cik)) & (pit_sic["filed"] <= ts)]
     if sub.empty:
         return None
     return int(sub.sort_values("filed").iloc[-1]["sic"])
@@ -167,7 +173,7 @@ def sic_as_of(pit_sic: pd.DataFrame, cik: str, as_of: dt.date | str) -> int | No
 def coverage_report(pit_sic: pd.DataFrame, universe_ciks: list[str]) -> dict:
     """How much of a caller-supplied CIK universe the series covers."""
     have = set(pit_sic["cik"].unique())
-    want = {str(c).zfill(10) for c in universe_ciks}
+    want = {normalize_cik(c) for c in universe_ciks}
     missing = sorted(want - have)
     return {
         "universe_ciks": len(want),
@@ -180,10 +186,8 @@ def coverage_report(pit_sic: pd.DataFrame, universe_ciks: list[str]) -> dict:
 def write_outputs(
     df: pd.DataFrame, report: dict, out_path: str | Path, report_path: str | Path | None = None
 ) -> None:
-    out_path = Path(out_path)
-    df.to_parquet(out_path, index=False)
-    rp = Path(report_path) if report_path else out_path.with_suffix(".report.json")
-    rp.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    """Write the series and its report (default: ``<stem>.report.json`` beside it), atomically."""
+    _write_frame_and_report(df, report, Path(out_path), Path(report_path) if report_path else None)
 
 
 __all__ = [

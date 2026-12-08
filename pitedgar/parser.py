@@ -17,6 +17,7 @@ from pitedgar.config import (
     PitEdgarConfig,
 )
 from pitedgar.periods import is_quarterly
+from pitedgar.store import ArtefactStore, normalize_issuer_map
 
 # Units to attempt per concept, in priority order.
 # EPS and share concepts use "shares"; everything else USD.
@@ -314,16 +315,26 @@ def parse_all(
 ) -> pd.DataFrame:
     """Parse all companies in cik_map into a single PIT master parquet.
 
+    cik_map: the issuer map — ticker as index (as ``build_cik_map`` returns it) or
+    as a column, CIKs padded or not.
+
+    Without ``force``, the stored master is returned instead of re-parsing when it
+    is current: parsed with the same concepts/forms/scale/alias settings, from the
+    same companyfacts ZIP, for issuers covering ``cik_map``. Otherwise every issuer
+    in ``cik_map`` is parsed and the master replaced.
+
     strict: when False (default), worker exceptions are logged and skipped so
     successful workers' results are preserved. When True, raises RuntimeError
     after all workers complete if any failed.
     """
     config.ensure_dirs()
-    out_path = config.data_dir / "pit_financials.parquet"
+    store = ArtefactStore.from_config(config)
+    issuers = normalize_issuer_map(cik_map)
 
-    if not force and out_path.exists():
-        logger.info(f"Parquet already exists at {out_path}, skipping parse (use force=True to override).")
-        return pd.read_parquet(out_path)
+    if not force:
+        cached = store.current_financials(issuers, config)
+        if cached is not None:
+            return cached
 
     if n_workers is None:
         n_workers = os.cpu_count() or 1
@@ -336,7 +347,7 @@ def parse_all(
     errors: list[tuple[str, BaseException]] = []
 
     if n_workers == 1:
-        for ticker, row in tqdm(cik_map.iterrows(), total=len(cik_map), desc="Parsing"):
+        for ticker, row in tqdm(issuers.iterrows(), total=len(issuers), desc="Parsing"):
             cik_padded = str(row["cik"])
             try:
                 df = parse_company(
@@ -370,7 +381,7 @@ def parse_all(
                 CONCEPT_ALIASES,
                 effective_lossy_map,
             )
-            for ticker, row in cik_map.iterrows()
+            for ticker, row in issuers.iterrows()
         ]
         with ProcessPoolExecutor(max_workers=n_workers) as pool:
             futures = [pool.submit(_parse_one_for_pool, task) for task in tasks]
@@ -398,13 +409,6 @@ def parse_all(
         return pd.DataFrame()
 
     master = pd.concat(all_frames, ignore_index=True)
-
-    tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
-    try:
-        master.to_parquet(tmp_path, index=False)
-        tmp_path.replace(out_path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    logger.info(f"Master parquet saved: {out_path} ({len(master):,} rows)")
+    store.write_financials(master, issuers, config)
+    logger.info(f"Master parquet saved: {store.financials_path} ({len(master):,} rows)")
     return master

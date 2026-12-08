@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, model_validator
 
+from pitedgar.store import ArtefactStore
+
 _EDGAR_IDENTITY_RE = re.compile(r"^[\w.\-']+(?:\s+[\w.\-']+)*\s+[\w.+\-]+@[\w.\-]+\.[a-zA-Z]{2,}\s*$")
 
 DEFAULT_CONCEPTS = [
@@ -118,7 +120,7 @@ class PitEdgarConfig(BaseModel):
     @model_validator(mode="after")
     def set_facts_dir(self) -> "PitEdgarConfig":
         if self.facts_dir is None:
-            self.facts_dir = self.data_dir / "companyfacts"
+            self.facts_dir = ArtefactStore(self.data_dir).facts_dir
         return self
 
     @model_validator(mode="after")

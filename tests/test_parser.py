@@ -892,6 +892,54 @@ def test_parse_all_skips_when_parquet_exists(tmp_path):
     assert len(second) == len(first)
 
 
+def test_parse_all_reparses_when_the_map_gains_a_ticker(tmp_path):
+    """A cached master that lacks a requested ticker is not reused."""
+    facts_dir = tmp_path / "companyfacts"
+    facts_dir.mkdir()
+    for cik in ("0000320193", "0000789019"):
+        (facts_dir / f"CIK{cik}.json").write_text(json.dumps(SAMPLE_FACTS), encoding="utf-8")
+    config = PitEdgarConfig(edgar_identity="Test test@example.com", data_dir=tmp_path)
+
+    parse_all(
+        config, pd.DataFrame({"cik": ["0000320193"]}, index=pd.Index(["AAPL"], name="ticker")), n_workers=1
+    )
+    grown = pd.DataFrame(
+        {"cik": ["0000320193", "0000789019"]}, index=pd.Index(["AAPL", "MSFT"], name="ticker")
+    )
+    master = parse_all(config, grown, n_workers=1)
+
+    assert set(master["ticker"]) == {"AAPL", "MSFT"}
+    assert set(pd.read_parquet(tmp_path / "pit_financials.parquet")["ticker"]) == {"AAPL", "MSFT"}
+
+
+def test_parse_all_reparses_when_the_concepts_change(tmp_path):
+    cik = "0000320193"
+    facts_dir = tmp_path / "companyfacts"
+    facts_dir.mkdir()
+    (facts_dir / f"CIK{cik}.json").write_text(json.dumps(SAMPLE_FACTS), encoding="utf-8")
+    cik_map = pd.DataFrame({"cik": [cik]}, index=pd.Index(["AAPL"], name="ticker"))
+
+    narrow = PitEdgarConfig(
+        edgar_identity="Test test@example.com", data_dir=tmp_path, concepts=["us-gaap:EarningsPerShareBasic"]
+    )
+    assert set(parse_all(narrow, cik_map, n_workers=1)["concept"]) == {"us-gaap:EarningsPerShareBasic"}
+    wide = PitEdgarConfig(edgar_identity="Test test@example.com", data_dir=tmp_path)
+    assert "us-gaap:Revenues" in set(parse_all(wide, cik_map, n_workers=1)["concept"])
+
+
+def test_parse_all_accepts_any_issuer_map_shape(tmp_path):
+    """Ticker as a column and an unpadded integer CIK still find CIK0000320193.json."""
+    facts_dir = tmp_path / "companyfacts"
+    facts_dir.mkdir()
+    (facts_dir / "CIK0000320193.json").write_text(json.dumps(SAMPLE_FACTS), encoding="utf-8")
+    config = PitEdgarConfig(edgar_identity="Test test@example.com", data_dir=tmp_path)
+
+    master = parse_all(config, pd.DataFrame({"ticker": ["AAPL"], "cik": [320193]}), n_workers=1)
+
+    assert set(master["ticker"]) == {"AAPL"}
+    assert set(master["cik"]) == {"0000320193"}
+
+
 def test_parse_all_force_reparses(tmp_path):
     """force=True must re-run the parse loop even if parquet exists."""
     cik = "0000320193"

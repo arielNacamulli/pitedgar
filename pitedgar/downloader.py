@@ -13,6 +13,7 @@ from loguru import logger
 from tqdm import tqdm
 
 from pitedgar.config import PitEdgarConfig
+from pitedgar.store import ArtefactStore
 
 
 def _safe_extract(zf: ZipFile, member_info: ZipInfo, dest: Path) -> None:
@@ -170,10 +171,10 @@ def _download_with_retries(
             time.sleep(sleep_s)
 
 
-def _write_sidecars(zip_path: Path, resp_headers: dict[str, str]) -> None:
-    """Compute SHA-256 of *zip_path* and persist sidecar files next to it."""
-    sha256 = _compute_sha256(zip_path)
-    sha256_path = zip_path.with_suffix(zip_path.suffix + ".sha256")
+def _write_sidecars(store: ArtefactStore, resp_headers: dict[str, str]) -> None:
+    """Compute SHA-256 of the bulk ZIP and persist the sidecar files next to it."""
+    sha256 = _compute_sha256(store.bulk_zip_path)
+    sha256_path = store.bulk_zip_sha256_path
     sha256_path.write_text(sha256)
 
     content_length_raw = resp_headers.get("Content-Length") or resp_headers.get("content-length")
@@ -184,14 +185,13 @@ def _write_sidecars(zip_path: Path, resp_headers: dict[str, str]) -> None:
         "last_modified": resp_headers.get("Last-Modified") or resp_headers.get("last-modified"),
         "content_length": content_length,
     }
-    meta_path = zip_path.parent / "companyfacts.zip.meta.json"
-    meta_path.write_text(json.dumps(meta, indent=2))
+    store.bulk_zip_meta_path.write_text(json.dumps(meta, indent=2))
     logger.info(f"SHA-256 sidecar written: {sha256_path} ({sha256[:16]}…)")
 
 
-def _verify_sidecar(zip_path: Path) -> None:
+def _verify_sidecar(store: ArtefactStore) -> None:
     """Compare the on-disk ZIP against its .sha256 sidecar (if present)."""
-    sha256_path = zip_path.with_suffix(zip_path.suffix + ".sha256")
+    zip_path, sha256_path = store.bulk_zip_path, store.bulk_zip_sha256_path
     if not sha256_path.exists():
         logger.warning(f"No SHA-256 sidecar found for {zip_path}. Skipping integrity check (legacy cache).")
         return
@@ -244,20 +244,21 @@ def download_bulk(config: PitEdgarConfig, force: bool = False) -> Path:
         Path to the extracted facts directory.
     """
     config.ensure_dirs()
-    zip_path = config.data_dir / "companyfacts.zip"
+    store = ArtefactStore.from_config(config)
+    zip_path = store.bulk_zip_path
 
     headers = {"User-Agent": config.edgar_identity}
 
     if not force and zip_path.exists():
         logger.info(f"ZIP already exists at {zip_path}, skipping download (use force=True to override).")
-        _verify_sidecar(zip_path)
+        _verify_sidecar(store)
     else:
         logger.info(f"Downloading {config.zip_url} …")
         resp_headers = _download_with_retries(config.zip_url, headers, zip_path)
         logger.info(f"ZIP saved: {zip_path}")
-        _write_sidecars(zip_path, resp_headers)
+        _write_sidecars(store, resp_headers)
 
-    facts_dir = config.facts_dir
+    facts_dir = store.facts_dir
     if force or not facts_dir.exists() or not any(facts_dir.iterdir()):
         logger.info(f"Extracting to {facts_dir} …")
         try:
