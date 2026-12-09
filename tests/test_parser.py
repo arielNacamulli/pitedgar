@@ -112,6 +112,55 @@ def test_parse_company_prefers_discrete_quarter_over_ytd(facts_dir):
     assert q3.iloc[0]["duration_days"] == 91
 
 
+# --- an annual and a quarterly fact with the same end (#44) -----------------
+
+
+def _facts_by_period(df: pd.DataFrame, end: str) -> list[tuple]:
+    rows = df[df["end"] == pd.Timestamp(end)].sort_values(["filed", "duration_days"])
+    return [
+        (str(r.start.date()), int(r.duration_days), r.val, r.accn, str(r.filed.date()))
+        for r in rows.itertuples()
+    ]
+
+
+def test_parse_company_keeps_annual_and_q4_from_the_same_10k(msft_fy2014):
+    """MSFT's FY2014 10-K tags the fiscal year and its fourth quarter, both ending 2014-06-30.
+
+    Both are facts of that filing, kept side by side and told apart by duration. The FY2015
+    and FY2016 10-Ks repeat them unchanged as comparatives: each is dropped against the
+    earlier fact of its own duration, so the annual is not first seen two years late.
+    """
+    df = parse_company("0000789019", ["us-gaap:NetIncomeLoss"], msft_fy2014, ["10-K", "10-Q"])
+
+    assert _facts_by_period(df, "2014-06-30") == [
+        ("2014-04-01", 90, 4_612_000_000, "0001193125-14-289961", "2014-07-31"),
+        ("2013-07-01", 364, 22_074_000_000, "0001193125-14-289961", "2014-07-31"),
+    ]
+
+
+def test_parse_company_keeps_annual_and_q4_read_through_an_alias(msft_fy2014):
+    """MSFT tagged revenue as SalesRevenueNet, an alias of us-gaap:Revenues: both durations stay."""
+    df = parse_company("0000789019", ["us-gaap:Revenues"], msft_fy2014, ["10-K", "10-Q"])
+
+    assert set(df["concept"]) == {"us-gaap:Revenues"}
+    assert _facts_by_period(df, "2014-06-30") == [
+        ("2014-04-01", 90, 23_382_000_000, "0001193125-14-289961", "2014-07-31"),
+        ("2013-07-01", 364, 86_833_000_000, "0001193125-14-289961", "2014-07-31"),
+    ]
+
+
+def test_parse_company_still_prefers_discrete_quarter_over_ytd_in_real_10qs(msft_fy2014):
+    """MSFT's 10-Qs tag the discrete quarter and the year-to-date figure; only the quarter stays."""
+    df = parse_company("0000789019", ["us-gaap:NetIncomeLoss"], msft_fy2014, ["10-K", "10-Q"])
+
+    assert _facts_by_period(df, "2013-12-31") == [
+        ("2013-10-01", 91, 6_558_000_000, "0001193125-14-018634", "2014-01-23"),
+    ]
+    assert _facts_by_period(df, "2014-03-31") == [
+        ("2014-01-01", 89, 5_660_000_000, "0001193125-14-157088", "2014-04-24"),
+    ]
+
+
 def test_parse_company_form_filter(facts_dir):
     df = parse_company("0000320193", ["us-gaap:Revenues"], facts_dir, ["10-K"])
     assert all(df["form"] == "10-K")

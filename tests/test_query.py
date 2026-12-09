@@ -1,10 +1,14 @@
 """Tests for query.py"""
 
+import json
+
 import pandas as pd
 import pytest
 from loguru import logger
 
 import pitedgar.query as _query_module
+from pitedgar.config import DEFAULT_FORMS
+from pitedgar.parser import parse_company
 from pitedgar.periods import is_annual
 from pitedgar.query import PitQuery, _derive_quarterly_from_ytd
 
@@ -2497,3 +2501,95 @@ def test_past_date_does_not_warn(parquet_path, reset_future_warned):
         logger.remove(sink_id)
 
     assert not any("future" in m for m in messages), f"Unexpected 'future' warning: {messages}"
+
+
+# ---------------------------------------------------------------------------
+# An annual and a quarterly fact with the same end, from one 10-K (#44)
+# ---------------------------------------------------------------------------
+
+NET_INCOME = "us-gaap:NetIncomeLoss"
+
+
+@pytest.fixture(params=["parser order", "reversed"])
+def msft_parquet(request, msft_fy2014, tmp_path):
+    """pit_financials built by the parser from the MSFT fiscal 2014 excerpt (see conftest).
+
+    Its FY2014 10-K holds both the year (22.074bn) and Q4 (4.612bn) ending 2014-06-30. The
+    rows are also served in reverse, so no answer can hang on how a sort breaks a tie.
+    """
+    df = parse_company("0000789019", [NET_INCOME, CONCEPT], msft_fy2014, DEFAULT_FORMS)
+    df.insert(0, "ticker", "MSFT")
+    if request.param == "reversed":
+        df = df.iloc[::-1]
+    path = tmp_path / "pit_financials.parquet"
+    df.to_parquet(path, index=False)
+    return path
+
+
+def test_as_of_returns_the_quarter_when_the_10k_also_tags_the_year(msft_parquet):
+    q = PitQuery(msft_parquet)
+    for concept, q4 in [(NET_INCOME, 4_612_000_000), (CONCEPT, 23_382_000_000)]:
+        row = q.as_of("MSFT", concept, "2014-08-15").iloc[0]
+        assert (row["end"], row["filed"], row["val"]) == (
+            pd.Timestamp("2014-06-30"),
+            pd.Timestamp("2014-07-31"),
+            q4,
+        )
+
+
+def test_cross_section_returns_the_quarter_when_the_10k_also_tags_the_year(msft_parquet):
+    xs = PitQuery(msft_parquet).cross_section(NET_INCOME, ["2014-05-01", "2014-08-15", "2017-01-01"])
+    assert xs["val"].tolist() == [5_660_000_000, 4_612_000_000, 4_612_000_000]
+
+
+def test_history_of_all_durations_keeps_the_quarter_per_end(msft_parquet):
+    h = PitQuery(msft_parquet).history("MSFT", NET_INCOME, freq="all")
+    assert list(zip(h["end"].dt.strftime("%Y-%m-%d"), h["val"], strict=True)) == [
+        ("2013-09-30", 5_244_000_000),
+        ("2013-12-31", 6_558_000_000),
+        ("2014-03-31", 5_660_000_000),
+        ("2014-06-30", 4_612_000_000),
+    ]
+
+
+def test_history_annual_has_the_year_from_its_own_10k(msft_parquet):
+    h = PitQuery(msft_parquet).history("MSFT", NET_INCOME, freq="A")
+    assert list(zip(h["end"], h["filed"], h["val"], strict=True)) == [
+        (pd.Timestamp("2014-06-30"), pd.Timestamp("2014-07-31"), 22_074_000_000),
+    ]
+
+
+def test_ttm_sums_four_quarters_when_the_10k_also_tags_the_year(msft_parquet):
+    q = PitQuery(msft_parquet)
+    ttm = q.ttm("MSFT", NET_INCOME, min_periods=4)
+    assert list(zip(ttm["filed"], ttm["ttm_val"], strict=True)) == [
+        (pd.Timestamp("2014-07-31"), 5_244_000_000 + 6_558_000_000 + 5_660_000_000 + 4_612_000_000),
+    ]
+    xs = q.ttm_cross_section(NET_INCOME, "2014-08-15")
+    assert xs["ttm_val"].tolist() == [22_074_000_000]
+
+
+def test_ttm_explicit_q4_beats_the_one_derived_from_the_year(tmp_path):
+    """The 10-K's own Q4 (100) wins over annual − Q1 − Q2 − Q3 (410 − 300 = 110) at the same filing."""
+    filed_facts = [
+        ("2022-01-01", "2022-03-31", 100, ("Q1", "10-Q", "2022-05-01")),
+        ("2022-04-01", "2022-06-30", 100, ("Q2", "10-Q", "2022-08-01")),
+        ("2022-07-01", "2022-09-30", 100, ("Q3", "10-Q", "2022-11-01")),
+        ("2022-01-01", "2022-12-31", 410, ("K", "10-K", "2023-02-15")),
+        ("2022-10-01", "2022-12-31", 100, ("K", "10-K", "2023-02-15")),
+    ]
+    entries = [
+        {"start": s, "end": e, "val": v, "accn": a, "form": f, "filed": d}
+        for s, e, v, (a, f, d) in filed_facts
+    ]
+    for order in (entries, entries[::-1]):
+        facts = {"facts": {"us-gaap": {"Revenues": {"units": {"USD": order}}}}}
+        (tmp_path / "CIK0000000042.json").write_text(json.dumps(facts), encoding="utf-8")
+        df = parse_company("0000000042", [CONCEPT], tmp_path, DEFAULT_FORMS)
+        df.insert(0, "ticker", "X")
+        path = tmp_path / "pit_financials.parquet"
+        df.to_parquet(path, index=False)
+
+        q = PitQuery(path)
+        assert q.ttm("X", CONCEPT)["ttm_val"].tolist() == [400]
+        assert q.ttm_cross_section(CONCEPT, "2023-03-01")["ttm_val"].tolist() == [400]

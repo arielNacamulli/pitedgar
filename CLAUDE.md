@@ -15,7 +15,7 @@ pytest
 pytest tests/test_parser.py
 
 # Run a single test
-pytest tests/test_parser.py::test_deduplication
+pytest tests/test_parser.py::test_parse_company_pit_deduplication
 
 # Run the CLI
 pitedgar --help
@@ -33,10 +33,10 @@ This is a 4-stage point-in-time financial data pipeline for SEC EDGAR data. "Poi
 
 1. **`mapping.py`** — Resolve ticker symbols → CIK numbers via `edgartools.Company()`, cached to `ticker_cik_map.parquet`
 2. **`downloader.py`** — Bulk download `companyfacts.zip` (~1.5GB) from SEC EDGAR and extract to `data/companyfacts/`
-3. **`parser.py`** — Parse per-company JSON files into a master `pit_financials.parquet`. Key logic: for duplicate `(concept, end)` pairs, keeps the most recently `filed` record (not the most recent `end` date)
-4. **`query.py`** — `PitQuery` class loads the parquet and exposes `as_of()`, `history()`, and `cross_section()` methods, all enforcing no look-ahead bias
+3. **`parser.py`** — Parse per-company JSON files into a master `pit_financials.parquet`. Key logic: a fact is `(concept, end, period kind)`, the kind (`periods.period_kind`: instant, quarterly, annual, other) telling a fiscal year from the Q4 ending the same day. Each fact keeps its earliest filing and every later filing whose value changed (a restatement keeps its own `filed`); later filings repeating it unchanged are dropped. Within one filing a discrete quarter beats a year-to-date figure with the same end. A change to which rows are kept must bump `store.PARSER_VERSION`.
+4. **`query.py`** — `PitQuery` class loads the parquet and exposes `as_of()`, `history()`, `cross_section()`, `ttm()` and `ttm_cross_section()`, all enforcing no look-ahead bias. Where one period end has both a quarterly fact and another duration (a 10-K tagging the year and its Q4), the methods keeping one value per end return the quarter; the annual value is in `history(freq="A")` and feeds TTM.
 
-**`config.py`** — `PitEdgarConfig` (Pydantic model) is the single config object threaded through all stages. Contains `DEFAULT_CONCEPTS` (16 XBRL metrics) and `DEFAULT_FORMS` (`["10-K", "10-Q"]`).
+**`config.py`** — `PitEdgarConfig` (Pydantic model) is the single config object threaded through all stages. Contains `DEFAULT_CONCEPTS` (15 curated XBRL metrics; the config's `concepts` defaults to `None`, every us-gaap concept) and `DEFAULT_FORMS` (10-K, 10-K/A, 10-Q, 10-Q/A, 20-F, 20-F/A).
 
 **`store.py`** — `ArtefactStore` is the data directory: the only place that knows artefact file names (layout in its module docstring), reads and writes each artefact atomically, and decides whether a cached `pit_financials.parquet` is current (from the provenance recorded in its parquet footer). The issuer map has one shape everywhere: ticker-indexed, `cik` as a 10-digit string (`normalize_issuer_map`; CIK padding is `util.normalize_cik`). New stages read and write through the store; never hardcode a file name.
 

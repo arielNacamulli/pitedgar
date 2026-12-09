@@ -26,7 +26,7 @@ pytest
 pytest tests/test_parser.py
 
 # Single test
-pytest tests/test_parser.py::test_deduplication
+pytest tests/test_parser.py::test_parse_company_pit_deduplication
 
 # With verbose output
 pytest -v

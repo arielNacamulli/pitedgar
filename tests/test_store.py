@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 
+import pitedgar.store as store_module
 from pitedgar.config import PitEdgarConfig
 from pitedgar.store import (
     ArtefactMissingError,
@@ -226,6 +228,24 @@ def test_financials_go_stale_when_the_bulk_zip_changes(tmp_path):
     assert store.current_financials(issuers, config) is not None
 
     store.bulk_zip_sha256_path.write_text("b" * 64)  # `pitedgar fetch --force` fetched a newer ZIP
+    assert store.current_financials(issuers, config) is None
+
+
+def test_financials_go_stale_when_the_parser_changes(built, monkeypatch):
+    store, config, issuers = built
+    monkeypatch.setattr(store_module, "PARSER_VERSION", store_module.PARSER_VERSION + 1)
+    assert store.current_financials(issuers, config) is None
+
+
+def test_financials_recorded_before_the_parser_version_are_stale(built):
+    # recorded by pitedgar before #44, whose parser kept a Q4 and dropped the annual with the same end
+    store, config, issuers = built
+    table = pq.read_table(store.financials_path)
+    recorded = json.loads(table.schema.metadata[b"pitedgar.provenance"])
+    del recorded["derived_from"]["parser_version"]
+    metadata = {**table.schema.metadata, b"pitedgar.provenance": json.dumps(recorded).encode()}
+    pq.write_table(table.replace_schema_metadata(metadata), store.financials_path)
+
     assert store.current_financials(issuers, config) is None
 
 

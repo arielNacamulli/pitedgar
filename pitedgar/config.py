@@ -29,8 +29,9 @@ DEFAULT_CONCEPTS = [
 ]
 
 # Explicit priority ordering for (non-lossy) alias resolution. When two aliases both
-# report the same (end, filed, form) for a canonical concept, the alias that appears
-# earlier in the list wins. List order = priority; canonical always wins over aliases.
+# report the same (end, period kind, filed, form) for a canonical concept, the alias
+# that appears earlier in the list wins. List order = priority; canonical always wins
+# over aliases.
 #
 # Only genuinely synonymous / deprecated tags belong here. Tags that are financially
 # non-equivalent to their canonical target are in LOSSY_CONCEPT_ALIASES below and
@@ -92,8 +93,9 @@ LOSSY_CONCEPT_ALIASES: dict[str, str] = {
 # data; they are typically filed weeks or months after the original. Foreign private
 # issuers file annual reports on Form 20-F (and amendments on 20-F/A). We include all
 # of these by default so the parquet captures the full universe of filings; the
-# parser's PIT dedup keeps the correct row because `(concept, end)` dedup retains the
-# latest distinct value (i.e. an amendment supersedes the original from its filed date).
+# parser's PIT dedup keeps the correct row because it keeps every distinct value of a
+# `(concept, end, period kind)` fact (i.e. an amendment supersedes the original from its
+# filed date).
 DEFAULT_FORMS = ["10-K", "10-K/A", "10-Q", "10-Q/A", "20-F", "20-F/A"]
 BULK_ZIP_URL = "https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip"
 

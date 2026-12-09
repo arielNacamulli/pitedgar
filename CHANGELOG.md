@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still served from it. A master without a provenance record (built by ≤ 0.4.0
   or by hand) is reused as before, with a warning; `--force` / `force=True`
   still always re-parses.
+- **The provenance records the parser version** (`pitedgar.store.PARSER_VERSION`,
+  now 2): a master parsed by another version, or recorded before the version
+  existed, is stale, so the next `pitedgar build` re-parses a master built
+  before #44.
 - `parse_all` accepts the issuer map with ticker as a column and with integer
   or unpadded CIKs (these used to look for `CIK320193.json` and parse nothing).
 - `pitedgar build` no longer requires `--identity`: it runs offline. The option
@@ -52,6 +56,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use `pit_sic.parquet` for industry as of a date. The column is unchanged.
 
 ### Fixed
+- **Annual facts were lost when a Q4 fact shared their period end** (#44).
+  Before about 2021 many 10-Ks tagged both the fiscal year and its fourth
+  quarter, ending the same day; the parser kept one fact per period end per
+  filing, the Q4, so the annual value first appeared in a later 10-K's
+  comparatives, one or two years late (NetIncomeLoss: about two thirds of
+  fiscal years 2011–2019). The period kind (`pitedgar.periods.period_kind`:
+  instant, quarterly, annual, other) is now part of every dedup key (alias
+  union, within a filing, across filings), so both facts are kept,
+  distinguished by `duration_days`, and unchanged comparatives are still
+  dropped per kind. A discrete quarter still beats a year-to-date figure with
+  the same end, and now also for concepts read through aliases (Revenues, cash,
+  operating cash flow): their alias union keyed `(end, filed, form)`, and
+  companyfacts lists the longer period first, so it used to keep a 10-Q's
+  6- or 9-month figure and drop its discrete quarter, which then arrived only
+  with a later 10-K. `pit_financials.parquet` gains the annual rows (and those
+  discrete quarters); columns are unchanged. TTM of those concepts changes
+  where it was built from year-to-date differences instead of the quarters.
+- **Methods keeping one value per period end prefer the quarterly fact**
+  (#44): `as_of`, `cross_section` and `history` with neither `freq="Q"` nor
+  `"A"` return the Q4 where a 10-K also tags the year, whatever the row order
+  (they kept the latest-filed row whatever its duration, and between two rows
+  of one filing whichever an unstable sort put last). The annual value is in
+  `history(freq="A")` and in the parquet.
+- **TTM takes a 10-K's own Q4 over the one derived from its annual value**
+  (annual − Q1 − Q2 − Q3) at the same filing, deterministically (#44).
 - **`pitedgar dei` crashed on its default issuer map**: `ticker_map_from_financials`
   read `ticker_cik_map.parquet` with `columns=["ticker", "cik"]`; pandas restores
   `ticker` as the index there, so the row loop raised `AttributeError`. Only the

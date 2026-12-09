@@ -26,10 +26,11 @@ circulation (ticker as index or column, integer or unpadded CIKs) into it.
 **Derived artefacts record what they were derived from**, and the store alone
 decides whether a cached one is still current. ``pit_financials.parquet``
 carries, in its parquet footer (key ``pitedgar.provenance``), the issuers it
-was parsed for, the parse settings, and the SHA-256 of the bulk ZIP its
-companyfacts came from. It is current for a request when the settings and the
-ZIP match and its issuers cover the requested ones. A file without that record
-(pitedgar <= 0.4, or written by hand) is reused as before, with a warning.
+was parsed for, the parse settings, the parser version (:data:`PARSER_VERSION`)
+and the SHA-256 of the bulk ZIP its companyfacts came from. It is current for a
+request when the settings, the parser version and the ZIP match and its issuers
+cover the requested ones. A file without that record (pitedgar <= 0.4, or
+written by hand) is reused as before, with a warning.
 """
 
 from __future__ import annotations
@@ -125,6 +126,16 @@ def cik_to_ticker(issuers: pd.DataFrame) -> dict[str, str]:
 
 _PROVENANCE_KEY = b"pitedgar.provenance"
 
+# Which rows ``pitedgar.parser.parse_company`` keeps from a companyfacts file. Bump it when
+# a change to the parser keeps different rows for the same input, so that every master
+# built before the change is stale. A record without it was written by version 1.
+#   1: one fact per (concept, end) and filing, a quarter beating any other duration;
+#      aliases unioned on (end, filed, form), the first-listed (longer) period winning.
+#   2: the period kind is part of every dedup key: a 10-K's fiscal year and its Q4,
+#      ending the same day, are both kept, and an aliased concept keeps a 10-Q's
+#      discrete quarter over its year-to-date figure (#44).
+PARSER_VERSION = 2
+
 
 def _write_parquet_atomic(
     df: pd.DataFrame, dest: Path, *, index: bool | None, provenance: dict[str, Any] | None = None
@@ -175,6 +186,11 @@ def _stale_reasons(recorded: dict[str, Any], wanted: dict[str, Any]) -> list[str
     reasons = []
     if recorded.get("parse_settings") != wanted["parse_settings"]:
         reasons.append("the parse settings changed")
+    if recorded.get("parser_version", 1) != wanted["parser_version"]:
+        reasons.append(
+            f"it was parsed by parser version {recorded.get('parser_version', 1)}, "
+            f"this pitedgar's is {wanted['parser_version']}"
+        )
     if recorded.get("companyfacts_sha256") != wanted["companyfacts_sha256"]:
         reasons.append("companyfacts.zip changed")
     missing = {tuple(p) for p in wanted["issuers"]} - {tuple(p) for p in recorded.get("issuers", [])}
@@ -282,9 +298,10 @@ class ArtefactStore:
     def current_financials(self, issuers: pd.DataFrame, config: PitEdgarConfig) -> pd.DataFrame | None:
         """The stored PIT master if it is current for these issuers and parse settings, else ``None``.
 
-        Current means: parsed with the same settings, from companyfacts of the
-        same bulk ZIP, for issuers that include every requested one (a subset
-        request is served by the whole master, as it always was).
+        Current means: parsed with the same settings by the same parser version,
+        from companyfacts of the same bulk ZIP, for issuers that include every
+        requested one (a subset request is served by the whole master, as it
+        always was).
         """
         if not self.financials_path.exists():
             return None
@@ -338,6 +355,7 @@ class ArtefactStore:
         return {
             "issuers": sorted([str(t), c] for t, c in zip(canonical.index, canonical["cik"], strict=True)),
             "companyfacts_sha256": sha.read_text().strip() if sha.exists() else None,
+            "parser_version": PARSER_VERSION,
             "parse_settings": {
                 "concepts": sorted(config.concepts) if config.concepts else None,
                 "forms": sorted(config.forms),

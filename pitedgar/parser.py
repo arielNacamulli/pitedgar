@@ -16,7 +16,7 @@ from pitedgar.config import (
     LOSSY_CONCEPT_ALIASES,
     PitEdgarConfig,
 )
-from pitedgar.periods import is_quarterly
+from pitedgar.periods import OTHER, QUARTERLY, period_kind
 from pitedgar.store import ArtefactStore, normalize_issuer_map
 
 # Units to attempt per concept, in priority order.
@@ -26,6 +26,22 @@ _SHARE_CONCEPTS = {
     "EarningsPerShareDiluted",
     "CommonStockSharesOutstanding",
 }
+
+
+# parse_company's output columns, in order.
+_COLUMNS = [
+    "cik",
+    "concept",
+    "start",
+    "end",
+    "filed",
+    "val",
+    "form",
+    "accn",
+    "alias_source",
+    "scale_corrected",
+    "duration_days",
+]
 
 
 def _values_equal_tol(a: pd.Series, b: pd.Series, concept: pd.Series) -> pd.Series:
@@ -195,22 +211,9 @@ def parse_company(
                         "form": form,
                         "accn": accn,
                         "alias_source": alias_source_value,
+                        "_aliased": len(candidates) > 1,
                     }
                 )
-
-        if not candidate_rows:
-            continue
-
-        if len(candidates) > 1:
-            seen: set[tuple] = set()
-            deduped: list[dict] = []
-            for row in candidate_rows:
-                key = (row["end"], row["filed"], row["form"])
-                if key in seen:
-                    continue
-                seen.add(key)
-                deduped.append(row)
-            candidate_rows = deduped
 
         rows.extend(candidate_rows)
 
@@ -222,6 +225,10 @@ def parse_company(
     df["start"] = pd.to_datetime(df["start"], errors="coerce")
     df["filed"] = pd.to_datetime(df["filed"], errors="coerce")
     df = df.dropna(subset=["end", "filed"])
+    df["duration_days"] = (df["end"] - df["start"]).dt.days.where(df["start"].notna(), -1)
+    df["_kind"] = period_kind(df["duration_days"])
+
+    df = _union_aliases(df)
 
     # Scale correction (config-driven, opt-in).
     df["scale_corrected"] = False
@@ -251,21 +258,53 @@ def parse_company(
             )
     # scale_correction == "off": do nothing
 
-    df["duration_days"] = (df["end"] - df["start"]).dt.days.where(df["start"].notna(), -1)
+    df = _drop_unchanged_comparatives(_one_fact_per_filing(df))
+    return df[_COLUMNS]
 
-    df["_is_quarterly"] = is_quarterly(df["duration_days"]).astype(int)
-    df = (
-        df.sort_values(["filed", "_is_quarterly"])
-        .drop_duplicates(subset=["concept", "end", "filed"], keep="last")
-        .drop(columns=["_is_quarterly"])
-    )
 
-    df = df.sort_values(["concept", "end", "filed"])
-    prev_val = df.groupby(["concept", "end"], sort=False)["val"].shift(1)
+# Which rows the three steps below keep is what a pit_financials master holds: a change to
+# it must bump pitedgar.store.PARSER_VERSION, so masters built before it are re-parsed.
+#
+# A fact is identified by (concept, end, period kind): the period kind (periods.period_kind)
+# tells a fiscal year from the fourth quarter ending on the same day, which pre-2021 10-Ks
+# often tag side by side (#44). Every step keys on it.
+
+
+def _union_aliases(df: pd.DataFrame) -> pd.DataFrame:
+    """One fact per (concept, end, period kind, filed, form) for a concept read from several tags.
+
+    Rows come in tag priority order (canonical first, then ``CONCEPT_ALIAS_PRIORITY``), so the
+    first one wins and an alias only fills in facts the tags before it lack.
+    """
+    dup = df.duplicated(subset=["concept", "end", "_kind", "filed", "form"], keep="first")
+    return df[~(dup & df["_aliased"])]
+
+
+def _one_fact_per_filing(df: pd.DataFrame) -> pd.DataFrame:
+    """One fact per (concept, end, period kind) in each filing, a discrete quarter beating a YTD.
+
+    A filing is approximated by its ``filed`` date. Same-kind duplicates keep the last in
+    companyfacts order. A 6- or 9-month year-to-date fact is dropped when the filing also tags
+    the discrete quarter ending the same day; a fiscal year and its fourth quarter both stay.
+    """
+    filing = ["concept", "end", "filed"]
+    df = df.drop_duplicates(subset=[*filing, "_kind"], keep="last")
+    has_quarter = (df["_kind"] == QUARTERLY).groupby([df[c] for c in filing]).transform("max")
+    return df[~(has_quarter & (df["_kind"] == OTHER))]
+
+
+def _drop_unchanged_comparatives(df: pd.DataFrame) -> pd.DataFrame:
+    """Keep a filing's fact only when its value differs from the previous filing's for that fact.
+
+    Later 10-Ks repeat earlier periods as comparatives: an unchanged one adds nothing and is
+    dropped, a restatement is kept with its own ``filed`` date. Each fact is compared only with
+    earlier filings of the same period kind, never an annual with a quarter.
+    """
+    fact = ["concept", "end", "_kind"]
+    df = df.sort_values([*fact, "filed"])
+    prev_val = df.groupby(fact, sort=False)["val"].shift(1)
     keep = prev_val.isna() | ~_values_equal_tol(df["val"], prev_val, df["concept"])
-    df = df[keep].sort_values("filed").reset_index(drop=True)
-
-    return df
+    return df[keep].sort_values("filed", kind="stable").reset_index(drop=True)
 
 
 def _parse_one_for_pool(
@@ -319,9 +358,9 @@ def parse_all(
     as a column, CIKs padded or not.
 
     Without ``force``, the stored master is returned instead of re-parsing when it
-    is current: parsed with the same concepts/forms/scale/alias settings, from the
-    same companyfacts ZIP, for issuers covering ``cik_map``. Otherwise every issuer
-    in ``cik_map`` is parsed and the master replaced.
+    is current: parsed with the same concepts/forms/scale/alias settings by the same
+    parser version, from the same companyfacts ZIP, for issuers covering ``cik_map``.
+    Otherwise every issuer in ``cik_map`` is parsed and the master replaced.
 
     strict: when False (default), worker exceptions are logged and skipped so
     successful workers' results are preserved. When True, raises RuntimeError

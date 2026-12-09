@@ -50,32 +50,71 @@ def _snapshot_events(grp: pd.DataFrame) -> pd.DataFrame:
     """Compute point-in-time snapshot events for one ticker/concept.
 
     At each filing date, records the current best value: the latest period end
-    whose most-recently-filed value is known as of that date.
+    whose most-recently-filed value is known as of that date. When both a
+    quarterly fact and another duration with that end are known (a 10-K tagging
+    the fiscal year and its Q4), the quarterly one is the value, as in
+    ``_latest_per_end``.
     Used to build the step function consumed by cross_section.
 
     Args:
-        grp: DataFrame with columns end, filed, val, form, sorted by filed ascending.
+        grp: DataFrame with columns end, filed, val, form, duration_days, sorted
+             by filed ascending.
 
     Returns DataFrame with columns: filed, end, val, form.
     """
-    state: dict = {}  # {end_timestamp: (val, form)}
+    state: dict = {}  # {end_timestamp: (val, form, is_quarterly)}
     rows = []
     filed_arr = grp["filed"].to_numpy()
     end_arr = grp["end"].to_numpy()
     val_arr = grp["val"].to_numpy()
     form_arr = grp["form"].to_numpy()
+    quarterly_arr = is_quarterly(grp["duration_days"]).to_numpy()
 
     i, n_total = 0, len(filed_arr)
     while i < n_total:
         current_filed = filed_arr[i]
         while i < n_total and filed_arr[i] == current_filed:
-            state[end_arr[i]] = (val_arr[i], form_arr[i])
+            held = state.get(end_arr[i])
+            if held is None or quarterly_arr[i] or not held[2]:
+                state[end_arr[i]] = (val_arr[i], form_arr[i], quarterly_arr[i])
             i += 1
         latest_end = max(state.keys())
-        val, form = state[latest_end]
+        val, form, _ = state[latest_end]
         rows.append({"filed": current_filed, "end": latest_end, "val": val, "form": form})
 
     return pd.DataFrame(rows) if rows else pd.DataFrame(columns=["filed", "end", "val", "form"])
+
+
+def _latest_per_end(sub: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
+    """One row per ``keys`` (with ``end``): the latest-filed quarterly fact, else the latest-filed one.
+
+    A 10-K may tag both the fiscal year and its Q4, ending the same day (#44); a
+    method that keeps one value per period end keeps the quarter, whichever was
+    filed last, so a series of ends does not switch duration. The annual value
+    is in ``history(freq="A")`` and feeds TTM. The sort is stable: ties keep the
+    later row of ``sub``.
+    """
+    return (
+        sub.assign(_quarterly=is_quarterly(sub["duration_days"]))
+        .sort_values(["_quarterly", "filed"], kind="stable")
+        .drop_duplicates(subset=keys, keep="last")
+        .drop(columns="_quarterly")
+    )
+
+
+def _with_derived_q4(quarters: pd.DataFrame, annuals: pd.DataFrame) -> pd.DataFrame:
+    """``quarters`` plus the Q4s ``_derive_q4_rows`` derives from ``annuals``, sorted by filed.
+
+    A derived Q4 is dropped where ``quarters`` already has a row at the same
+    ``(end, filed)``: a 10-K tagging its own Q4 beside the year (#44) is taken at
+    its word, not recomputed as annual − Q1 − Q2 − Q3.
+    """
+    q4 = _derive_q4_rows(quarters, annuals)
+    if not q4.empty:
+        tagged = pd.MultiIndex.from_frame(quarters[["end", "filed"]])
+        q4 = q4[~pd.MultiIndex.from_frame(q4[["end", "filed"]]).isin(tagged)]
+        quarters = pd.concat([quarters, q4], ignore_index=True)
+    return quarters.sort_values("filed", kind="stable")
 
 
 def _derive_q4_rows(df_q: pd.DataFrame, df_k: pd.DataFrame) -> pd.DataFrame:
@@ -491,6 +530,9 @@ class PitQuery:
         ``max_staleness_days`` is set to an int, values whose most recent filing
         predates ``as_of_date`` by more than that many days are nullified.
 
+        Where a 10-K tags both the fiscal year and its fourth quarter (same period
+        end), the quarter is returned; the annual value is in ``history(freq="A")``.
+
         v0.2.x changed the default from 100 to None to surface signal; pass an
         int to restore the previous behavior.
 
@@ -523,7 +565,8 @@ class PitQuery:
 
         # PIT dedup: for each (ticker, end) keep the latest-filed version as of as_of_ts.
         # This makes restatements filed after their original date correctly supersede the original.
-        sub = sub.sort_values("filed").drop_duplicates(subset=["ticker", "end"], keep="last")
+        # Where a 10-K tags both the fiscal year and its Q4, the quarter is the value.
+        sub = _latest_per_end(sub, ["ticker", "end"])
 
         # Among all periods available, take the most recent period end per ticker.
         idx = sub.groupby("ticker")["end"].idxmax()
@@ -596,7 +639,10 @@ class PitQuery:
 
         Returns DataFrame with columns: ticker, concept, end, filed, val, form, accn.
         For each period end, shows the latest-filed (restated) value as of
-        ``as_of`` (if provided) or the globally latest-filed value (if not).
+        ``as_of`` (if provided) or the globally latest-filed value (if not). With
+        every duration (``freq`` neither "Q" nor "A"), a period end that has both
+        a quarterly fact and another duration (a 10-K tagging the fiscal year and
+        its Q4) shows the quarterly one.
         """
         self._check_concept(concept)
         mask = (self.data["ticker"] == ticker) & (self.data["concept"] == concept)
@@ -625,8 +671,9 @@ class PitQuery:
         if end_date is not None:
             sub = sub[sub["end"] <= pd.Timestamp(end_date)]
 
-        # Return one row per period end using the latest-filed (restated) value.
-        sub = sub.sort_values("filed").drop_duplicates(subset=["end"], keep="last")
+        # Return one row per period end using the latest-filed (restated) value;
+        # with every duration, the quarter where a 10-K also tags the year.
+        sub = _latest_per_end(sub, ["end"])
         return sub.sort_values("end").reset_index(drop=True)
 
     def ttm(
@@ -677,9 +724,7 @@ class PitQuery:
         # Inject synthetic Q4 rows derived from 10-K annual filings so that
         # December-FY companies (and others whose Q4 only appears in a 10-K)
         # are not falsely nullified by the staleness check.
-        q4_rows = _derive_q4_rows(sub, sub_k)
-        if not q4_rows.empty:
-            sub = pd.concat([sub, q4_rows], ignore_index=True).sort_values("filed")
+        sub = _with_derived_q4(sub, sub_k)
 
         result = _ttm_events(sub, min_periods=min_periods, max_gap_days=max_ttm_span_days)
         if result.empty:
@@ -780,9 +825,7 @@ class PitQuery:
             combined = _combine_quarterly_sources(grp_all, grp_q_mask).sort_values("filed")
             if combined.empty:
                 continue
-            q4_rows = _derive_q4_rows(combined, grp_k)
-            if not q4_rows.empty:
-                combined = pd.concat([combined, q4_rows], ignore_index=True).sort_values("filed")
+            combined = _with_derived_q4(combined, grp_k)
             events = _ttm_events(combined, min_periods=min_periods, max_gap_days=max_ttm_span_days)
             if not events.empty:
                 events["ticker"] = ticker
@@ -905,6 +948,9 @@ class PitQuery:
         days) so callers can decide what to do with stale values themselves. When
         ``max_staleness_days`` is set to an int, values whose underlying filing
         is older than that many days are nullified.
+
+        Where a 10-K tags both the fiscal year and its fourth quarter (same period
+        end), the value is the quarter's, as in as_of().
 
         v0.2.x changed the default from 100 to None to surface signal; pass an
         int to restore the previous behavior.

@@ -87,7 +87,7 @@ documents the layout (`ticker_cik_map.parquet`, `companyfacts/`,
 | Decision | Rationale |
 |---|---|
 | `filed` as PIT timestamp | The date the filing was submitted to SEC — this is when information became public |
-| Deduplication keeps latest `filed` per `(concept, end)` | Companies sometimes refile restated figures; keep the superseding value |
+| Deduplication keeps each distinct value of a `(concept, end, period kind)` fact, from the filing that first reported it | Companies refile restated figures (each kept from its own `filed`) and repeat unchanged comparatives (dropped); a 10-K's fiscal year and its Q4 are separate facts |
 | Raw USD values, no scale conversion | SEC reports values as-filed; downstream code applies any needed normalization |
 | Local parquet, no runtime HTTP | Queries run at DataFrame speed with no network dependency |
 
