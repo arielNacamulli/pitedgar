@@ -85,6 +85,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use `pit_sic.parquet` for industry as of a date. The column is unchanged.
 
 ### Fixed
+- **TTM sums four consecutive quarters** (#46). `ttm()` and
+  `ttm_cross_section()` summed the four latest quarter ends whenever they
+  spanned at most 400 days, so a fiscal year whose Q4 is neither tagged nor
+  derivable gave Q1–Q3 plus the next Q1 (AIG at 2010-05-07), and a second end
+  inside one quarter counted that quarter twice. Adjacent ends must now lie
+  `Q_MIN`–`Q_MAX` (60–105) days apart; otherwise that filing gives no TTM, and
+  `ttm_cross_section` keeps the previous one with its own `filed` and
+  `age_days` (NaN if there is none). `max_ttm_span_days` still caps the span,
+  and `None` still turns the guard off.
 - **Annual facts were lost when a Q4 fact shared their period end** (#44).
   Before about 2021 many 10-Ks tagged both the fiscal year and its fourth
   quarter, ending the same day; the parser kept one fact per period end per

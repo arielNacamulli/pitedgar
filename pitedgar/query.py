@@ -3,6 +3,7 @@
 import difflib
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 from loguru import logger
 
@@ -378,10 +379,22 @@ def _combine_quarterly_sources(
     return combined
 
 
+def _consecutive_quarters(ends: list, max_span_days: int) -> bool:
+    """True when the period ``ends`` (latest first) are consecutive quarters (#46).
+
+    Adjacent ends must lie ``Q_MIN``–``Q_MAX`` days apart, the bounds of a quarter's
+    own duration, and the first to last at most ``max_span_days``. A missing quarter
+    (Q1–Q3 with the next Q1: a six-month gap) fails, and so does a second end inside
+    one quarter, which would count that quarter twice.
+    """
+    gaps = -np.diff(np.asarray(ends, dtype="datetime64[D]")).astype(int)
+    return bool(((gaps >= Q_MIN) & (gaps <= Q_MAX)).all()) and int(gaps.sum()) <= max_span_days
+
+
 def _ttm_events(
     grp: pd.DataFrame,
     min_periods: int = 4,
-    max_gap_days: int | None = 400,
+    max_span_days: int | None = 400,
 ) -> pd.DataFrame:
     """Compute TTM step-function events for one ticker from sorted 10-Q rows.
 
@@ -390,12 +403,12 @@ def _ttm_events(
     Complexity: O(n log n) — dominated by the top-4 sort, not a DataFrame scan.
 
     Args:
-        grp:          DataFrame with columns end, filed, val, sorted by filed ascending.
-        min_periods:  minimum distinct quarters required before emitting a row.
-        max_gap_days: maximum allowed span (in days) between the earliest and latest
-                      of the top-4 quarter end dates. When the span exceeds this
-                      threshold the row is silently dropped (non-contiguous quarters).
-                      Pass ``None`` to disable the check.
+        grp:           DataFrame with columns end, filed, val, sorted by filed ascending.
+        min_periods:   minimum distinct quarters required before emitting a row.
+        max_span_days: the top-4 quarter ends must be consecutive quarters
+                       (``_consecutive_quarters``) spanning at most this many days;
+                       otherwise no row is emitted at that filing date. Pass ``None``
+                       to sum the latest four ends whatever their spacing.
 
     Returns DataFrame with columns: filed, ttm_val, n_periods, ttm_end_min, ttm_end_max.
     """
@@ -414,22 +427,19 @@ def _ttm_events(
             i += 1
         top = sorted(state.keys(), reverse=True)[:4]
         n = len(top)
-        if n >= min_periods:
-            end_min = min(top)
-            end_max = max(top)
-            if max_gap_days is not None:
-                span_days = (pd.Timestamp(end_max) - pd.Timestamp(end_min)).days
-                if span_days > max_gap_days:
-                    continue
-            rows.append(
-                {
-                    "filed": current_filed,
-                    "ttm_val": sum(state[k] for k in top),
-                    "n_periods": n,
-                    "ttm_end_min": end_min,
-                    "ttm_end_max": end_max,
-                }
-            )
+        if n < min_periods:
+            continue
+        if max_span_days is not None and not _consecutive_quarters(top, max_span_days):
+            continue
+        rows.append(
+            {
+                "filed": current_filed,
+                "ttm_val": sum(state[k] for k in top),
+                "n_periods": n,
+                "ttm_end_min": top[-1],
+                "ttm_end_max": top[0],
+            }
+        )
 
     empty_cols = ["filed", "ttm_val", "n_periods", "ttm_end_min", "ttm_end_max"]
     return pd.DataFrame(rows) if rows else pd.DataFrame(columns=empty_cols)
@@ -689,7 +699,9 @@ class PitQuery:
 
         For each 10-Q filing date, sums the 4 most recently available discrete
         quarters as of that date (no look-ahead bias). Rows with fewer than
-        min_periods available quarters are dropped.
+        min_periods available quarters are dropped, and so are rows whose quarters
+        are not consecutive (#46): a fiscal year whose Q4 is neither tagged nor
+        derivable gives no TTM until four consecutive quarters are known again.
 
         Args:
             ticker:              company ticker symbol.
@@ -697,11 +709,14 @@ class PitQuery:
             start_date:          include only rows with filed >= start_date.
             end_date:            include only rows with filed <= end_date.
             min_periods:         minimum quarters required to emit a TTM row (default 4).
-            max_ttm_span_days:   maximum span (in days) between the earliest and latest
-                                 of the top-4 quarter end dates. Rows whose top-4 end
-                                 span exceeds this threshold are silently dropped (treat
-                                 non-contiguous quarters: fiscal-year changes, mergers,
-                                 delistings). Default 400. Pass ``None`` to disable.
+            max_ttm_span_days:   the guard on non-contiguous quarters (fiscal-year
+                                 changes, mergers, delistings, a missing Q4). The top-4
+                                 quarter ends must be consecutive, adjacent ends
+                                 ``Q_MIN``–``Q_MAX`` days apart (so at most 315 days
+                                 first to last), and span at most this many days;
+                                 other rows are silently dropped. Default 400. Pass
+                                 ``None`` to disable the guard and sum the latest four
+                                 ends whatever their spacing.
 
         Returns DataFrame with columns: ticker, concept, filed, ttm_val, n_periods,
             ttm_end_min, ttm_end_max
@@ -726,7 +741,7 @@ class PitQuery:
         # are not falsely nullified by the staleness check.
         sub = _with_derived_q4(sub, sub_k)
 
-        result = _ttm_events(sub, min_periods=min_periods, max_gap_days=max_ttm_span_days)
+        result = _ttm_events(sub, min_periods=min_periods, max_span_days=max_ttm_span_days)
         if result.empty:
             return pd.DataFrame(columns=_empty_cols)
 
@@ -755,7 +770,10 @@ class PitQuery:
         NetCashProvidedByUsedInOperatingActivities, PaymentsToAcquirePropertyPlantAndEquipment,
         ResearchAndDevelopmentExpense, GrossProfit, OperatingIncomeLoss). TTM is the
         sum of the four most recent discrete 10-Q quarters available as of each date,
-        enforcing strict point-in-time correctness (no look-ahead bias).
+        enforcing strict point-in-time correctness (no look-ahead bias). Where those
+        four are not consecutive quarters (#46), that filing gives no TTM and the
+        date keeps the ticker's previous TTM, older ``filed`` and larger ``age_days``
+        included, or NaN if it has none.
 
         For balance sheet concepts (Assets, Liabilities, Equity, Cash, Debt) use
         cross_section() instead — those are point-in-time snapshots, not period sums.
@@ -785,10 +803,10 @@ class PitQuery:
                                 predates the as_of_date by more than this many days.
                                 Default ``None`` keeps every value; ``age_days``
                                 is always returned regardless.
-            max_ttm_span_days:  maximum span (in days) between the earliest and latest
-                                of the top-4 quarter end dates. Rows whose span exceeds
-                                this threshold are silently dropped. Default 400. Pass
-                                ``None`` to disable.
+            max_ttm_span_days:  the guard on non-contiguous quarters, as in ``ttm()``:
+                                the top-4 quarter ends must be consecutive and span at
+                                most this many days. Default 400. Pass ``None`` to
+                                disable.
 
         Returns DataFrame with columns:
             as_of_date, ticker, ttm_val, n_periods, filed, age_days,
@@ -826,7 +844,7 @@ class PitQuery:
             if combined.empty:
                 continue
             combined = _with_derived_q4(combined, grp_k)
-            events = _ttm_events(combined, min_periods=min_periods, max_gap_days=max_ttm_span_days)
+            events = _ttm_events(combined, min_periods=min_periods, max_span_days=max_ttm_span_days)
             if not events.empty:
                 events["ticker"] = ticker
                 ttm_frames.append(events)

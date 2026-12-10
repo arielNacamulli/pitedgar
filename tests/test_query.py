@@ -2593,3 +2593,78 @@ def test_ttm_explicit_q4_beats_the_one_derived_from_the_year(tmp_path):
         q = PitQuery(path)
         assert q.ttm("X", CONCEPT)["ttm_val"].tolist() == [400]
         assert q.ttm_cross_section(CONCEPT, "2023-03-01")["ttm_val"].tolist() == [400]
+
+
+# ---------------------------------------------------------------------------
+# TTM sums four consecutive quarters (#46)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def aig_parquet(tmp_path):
+    """AIG NetIncomeLoss 2009-2010 ($m), shaped as in the live master after #44.
+
+    AIG's first XBRL 10-Q is for Q2 2009. Q1 2009 arrives only as the comparative
+    in the Q1 2010 10-Q (2010-05-07), after the FY2009 10-K, so that 10-K's Q4 can't
+    be derived. Q1 2009 to Q1 2010 spans 365 days, within the old 400-day span guard.
+    """
+    rows = [
+        # (start, end, filed, val, form)
+        ("2009-04-01", "2009-06-30", "2009-09-03", 1_822.0, "10-Q/A"),
+        ("2009-07-01", "2009-09-30", "2009-11-06", 455.0, "10-Q"),
+        ("2009-01-01", "2009-12-31", "2010-02-26", -10_949.0, "10-K"),
+        ("2009-01-01", "2009-03-31", "2010-05-07", -4_353.0, "10-Q"),
+        ("2010-01-01", "2010-03-31", "2010-05-07", 1_451.0, "10-Q"),
+        ("2010-04-01", "2010-06-30", "2010-08-06", -2_656.0, "10-Q"),
+        ("2010-07-01", "2010-09-30", "2010-11-05", -2_395.0, "10-Q"),
+        ("2010-01-01", "2010-12-31", "2011-02-24", 7_786.0, "10-K"),
+    ]
+    df = pd.DataFrame(rows, columns=["start", "end", "filed", "val", "form"])
+    df[["start", "end", "filed"]] = df[["start", "end", "filed"]].apply(pd.to_datetime)
+    df.insert(0, "ticker", "AIG")
+    df.insert(1, "concept", NET_INCOME)
+    df["accn"] = "A-" + df["filed"].dt.strftime("%Y%m%d")
+    df["duration_days"] = (df["end"] - df["start"]).dt.days
+    path = tmp_path / "pit_financials.parquet"
+    df.to_parquet(path, index=False)
+    return path
+
+
+def test_ttm_needs_four_consecutive_quarters_when_a_q4_is_missing(aig_parquet):
+    """No TTM until FY2010's derived Q4 closes a run of four consecutive quarters.
+
+    Q1-Q3 2009 with Q1 2010 (2010-05-07), and the next two filings' sets, skip Q4 2009.
+    """
+    ttm = PitQuery(aig_parquet).ttm("AIG", NET_INCOME)
+    assert list(zip(ttm["filed"], ttm["ttm_val"], ttm["ttm_end_min"], strict=True)) == [
+        (pd.Timestamp("2011-02-24"), 7_786.0, pd.Timestamp("2010-03-31")),
+    ]
+
+
+def test_ttm_cross_section_has_no_value_while_a_q4_is_missing(aig_parquet):
+    xs = PitQuery(aig_parquet).ttm_cross_section(NET_INCOME, ["2010-05-10", "2010-12-01", "2011-03-01"])
+    assert xs["ttm_val"].isna().tolist() == [True, True, False]
+    assert xs["ttm_val"].iloc[-1] == 7_786.0
+
+
+def test_ttm_rejects_a_second_end_inside_one_quarter(tmp_path):
+    """A stray end two days after Q3 is not a fourth quarter: summing it would count Q3 twice."""
+    rows = [
+        ("2022-01-01", "2022-03-31", "2022-05-01", 100.0),
+        ("2022-04-01", "2022-06-30", "2022-08-01", 100.0),
+        ("2022-07-01", "2022-09-30", "2022-11-01", 100.0),
+        ("2022-07-03", "2022-10-02", "2022-11-15", 100.0),
+    ]
+    df = pd.DataFrame(rows, columns=["start", "end", "filed", "val"])
+    df[["start", "end", "filed"]] = df[["start", "end", "filed"]].apply(pd.to_datetime)
+    df.insert(0, "ticker", "X")
+    df.insert(1, "concept", CONCEPT)
+    df["form"] = "10-Q"
+    df["accn"] = "X-" + df["filed"].dt.strftime("%Y%m%d")
+    df["duration_days"] = (df["end"] - df["start"]).dt.days
+    path = tmp_path / "pit_financials.parquet"
+    df.to_parquet(path, index=False)
+
+    q = PitQuery(path)
+    assert q.ttm("X", CONCEPT).empty
+    assert q.ttm("X", CONCEPT, max_ttm_span_days=None)["ttm_val"].tolist() == [400.0]
