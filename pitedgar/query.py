@@ -23,6 +23,16 @@ _BALANCE_SHEET_CONCEPTS: frozenset[str] = frozenset(
     }
 )
 
+# Flow concepts whose values can't be negative. A derived Q4 below zero beyond twice
+# the annual is then a mis-tagged annual, not a loss (see _derive_q4_rows).
+_NON_NEGATIVE_FLOW_CONCEPTS: frozenset[str] = frozenset(
+    {
+        "us-gaap:Revenues",
+        "us-gaap:PaymentsToAcquirePropertyPlantAndEquipment",
+        "us-gaap:ResearchAndDevelopmentExpense",
+    }
+)
+
 # ---------------------------------------------------------------------------
 # Future-date warning helper
 # ---------------------------------------------------------------------------
@@ -103,14 +113,14 @@ def _latest_per_end(sub: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
     )
 
 
-def _with_derived_q4(quarters: pd.DataFrame, annuals: pd.DataFrame) -> pd.DataFrame:
+def _with_derived_q4(quarters: pd.DataFrame, annuals: pd.DataFrame, concept: str) -> pd.DataFrame:
     """``quarters`` plus the Q4s ``_derive_q4_rows`` derives from ``annuals``, sorted by filed.
 
     A derived Q4 is dropped where ``quarters`` already has a row at the same
     ``(end, filed)``: a 10-K tagging its own Q4 beside the year (#44) is taken at
     its word, not recomputed as annual − Q1 − Q2 − Q3.
     """
-    q4 = _derive_q4_rows(quarters, annuals)
+    q4 = _derive_q4_rows(quarters, annuals, non_negative=concept in _NON_NEGATIVE_FLOW_CONCEPTS)
     if not q4.empty:
         tagged = pd.MultiIndex.from_frame(quarters[["end", "filed"]])
         q4 = q4[~pd.MultiIndex.from_frame(q4[["end", "filed"]]).isin(tagged)]
@@ -118,40 +128,55 @@ def _with_derived_q4(quarters: pd.DataFrame, annuals: pd.DataFrame) -> pd.DataFr
     return quarters.sort_values("filed", kind="stable")
 
 
-def _derive_q4_rows(df_q: pd.DataFrame, df_k: pd.DataFrame) -> pd.DataFrame:
+def _derive_q4_rows(df_q: pd.DataFrame, df_k: pd.DataFrame, non_negative: bool = False) -> pd.DataFrame:
     """Derive synthetic Q4 rows from 10-K annual filings for one ticker.
 
-    For each 10-K (end = FY_end, filed = K_filed, val = Annual), finds the
-    three 10-Q filings within that fiscal year (end strictly in
-    (FY_end − 366d, FY_end)) that were themselves filed on or before K_filed.
-    If exactly 3 such quarterly periods are present (Q1, Q2, Q3), computes:
+    For each 10-K (end = FY_end, filed = K_filed, val = Annual), takes the
+    quarters within that fiscal year (end strictly in (FY_start, FY_end)). The
+    Q4 is derived on the first date by which the annual and three quarters are
+    all filed: K_filed, or the later date a quarter is first filed after the
+    10-K (#46: Q1 of a first XBRL year arrives as next year's comparative).
+    On that date, if exactly 3 quarterly periods are known (Q1, Q2, Q3), latest
+    filing of each, it computes:
 
         Q4_val = Annual_val − Q1_val − Q2_val − Q3_val
 
-    and returns a row with end=FY_end, filed=K_filed, val=Q4_val.
+    and returns a row with end=FY_end, filed=that date, val=Q4_val. The row is
+    never dated before any of its inputs was filed, and a late derivation is
+    skipped where a Q4 is already tagged by then (#44: the tagged Q4 is the Q4).
 
     Rows where fewer than 3 quarters are found are skipped: returning
     Annual − Q1 − Q2 would silently absorb multiple missing quarters into
     a single synthetic value, producing a wrong TTM.
 
-    The returned rows carry the 10-K's filing date, so the staleness check in
-    ttm / ttm_cross_section uses the 10-K date (not the last 10-Q date).
+    Because the rows carry the 10-K's filing date (or the later date), the
+    staleness check in ttm / ttm_cross_section uses it, not the last 10-Q date.
+
+    A Q4 within twice the annual is kept. Beyond that (#46) it is kept only when
+    it is within twice the largest of Q1–Q3 (the annual can be near zero when net
+    income crosses zero, so it is no scale on its own), when the annual is at
+    least 1/250 of that largest quarter (an annual tagged a thousand times too
+    small, or zero, sits below it), and, for a concept that can't be negative,
+    when it is not below zero (a quarter's value tagged as the year).
 
     Args:
         df_q: All 10-Q rows for one ticker (any sort order).
         df_k: All 10-K rows for one ticker (any sort order).
+        non_negative: the concept can't be negative (revenue, capex, R&D).
 
     Returns DataFrame with columns: end, filed, val.
     """
+    empty = pd.DataFrame(columns=["end", "filed", "val"])
     if df_k.empty or df_q.empty:
-        return pd.DataFrame(columns=["end", "filed", "val"])
+        return empty
 
     # Detect whether the 10-K rows carry a `start` column (parser may have
     # written it; older fixtures / legacy parquets may not).
     k_has_start = "start" in df_k.columns
 
     rows = []
-    for _, k_row in df_k.iterrows():
+    # Oldest annual filing first: where two give a Q4 on one (late) date, the later one wins.
+    for _, k_row in df_k.sort_values("filed", kind="stable").iterrows():
         fy_end = k_row["end"]
         k_filed = k_row["filed"]
         annual_val = k_row["val"]
@@ -167,16 +192,21 @@ def _derive_q4_rows(df_q: pd.DataFrame, df_k: pd.DataFrame) -> pd.DataFrame:
         else:
             fy_start = fy_end - pd.Timedelta(days=355)
 
-        # 10-Q quarters within this fiscal year that were filed by the 10-K date.
-        q_in_year = df_q[
-            (df_q["end"] > fy_start) & (df_q["end"] < fy_end) & (df_q["filed"] <= k_filed)
-        ].copy()
-
-        if q_in_year.empty:
+        # The quarters of this fiscal year, and the date the third of them is first filed.
+        in_year = df_q[(df_q["end"] > fy_start) & (df_q["end"] < fy_end)]
+        first_filed = in_year.groupby("end")["filed"].min().sort_values()
+        if len(first_filed) < 3:
+            continue
+        derive_on = max(k_filed, first_filed.iloc[2])
+        if derive_on > k_filed and ((df_q["end"] == fy_end) & (df_q["filed"] <= derive_on)).any():
             continue
 
-        # PIT dedup: keep latest-filed version of each period end.
-        q_in_year = q_in_year.sort_values("filed").drop_duplicates(subset=["end"], keep="last")
+        # PIT dedup: keep latest-filed version of each period end known by then.
+        q_in_year = (
+            in_year[in_year["filed"] <= derive_on]
+            .sort_values("filed")
+            .drop_duplicates(subset=["end"], keep="last")
+        )
 
         if len(q_in_year) != 3:
             # Require all three quarters present to safely isolate Q4.
@@ -188,7 +218,7 @@ def _derive_q4_rows(df_q: pd.DataFrame, df_k: pd.DataFrame) -> pd.DataFrame:
         # 1. Ends must be strictly monotonically increasing.
         if q_ends[0] >= q_ends[1] or q_ends[1] >= q_ends[2]:
             logger.debug(
-                "_derive_q4_rows: skipping fy_end=%s — quarter ends not monotonically increasing: %s",
+                "_derive_q4_rows: skipping fy_end={} — quarter ends not monotonically increasing: {}",
                 fy_end.date(),
                 [e.date() for e in q_ends],
             )
@@ -198,7 +228,7 @@ def _derive_q4_rows(df_q: pd.DataFrame, df_k: pd.DataFrame) -> pd.DataFrame:
         span = (q_ends[2] - q_ends[0]).days
         if not (150 <= span <= 280):
             logger.debug(
-                "_derive_q4_rows: skipping fy_end=%s — Q1→Q3 span %d days outside [150, 280]",
+                "_derive_q4_rows: skipping fy_end={} — Q1→Q3 span {} days outside [150, 280]",
                 fy_end.date(),
                 span,
             )
@@ -209,7 +239,7 @@ def _derive_q4_rows(df_q: pd.DataFrame, df_k: pd.DataFrame) -> pd.DataFrame:
         gap_12 = (q_ends[2] - q_ends[1]).days
         if not (Q_MIN <= gap_01 <= Q_MAX) or not (Q_MIN <= gap_12 <= Q_MAX):
             logger.debug(
-                "_derive_q4_rows: skipping fy_end=%s — quarter gaps %d/%d outside [%d, %d]",
+                "_derive_q4_rows: skipping fy_end={} — quarter gaps {}/{} outside [{}, {}]",
                 fy_end.date(),
                 gap_01,
                 gap_12,
@@ -220,20 +250,28 @@ def _derive_q4_rows(df_q: pd.DataFrame, df_k: pd.DataFrame) -> pd.DataFrame:
 
         q4_val = annual_val - q_in_year["val"].sum()
 
-        # 4. Sanity check: |Q4| must not exceed 2× the annual value.
-        if abs(q4_val) > abs(annual_val) * 2:
+        # 4. Sanity check (see the docstring): beyond twice the annual, the Q4 must be on
+        #    the quarters' scale, with an annual on that scale too, and not below zero
+        #    for a concept that can't be.
+        largest_q = q_in_year["val"].abs().max()
+        if abs(q4_val) > 2 * abs(annual_val) and (
+            abs(q4_val) > 2 * largest_q or abs(annual_val) < largest_q / 250 or (non_negative and q4_val < 0)
+        ):
             logger.warning(
-                "_derive_q4_rows: skipping fy_end=%s — synthetic Q4 value %g seems absurd "
-                "(annual=%g); likely wrong quarters matched",
+                "_derive_q4_rows: skipping fy_end={} — synthetic Q4 value {:g} seems absurd "
+                "(annual={:g}, largest of Q1-Q3={:g}); likely mismatched inputs",
                 fy_end.date(),
                 q4_val,
                 annual_val,
+                largest_q,
             )
             continue
 
-        rows.append({"end": fy_end, "filed": k_filed, "val": q4_val})
+        rows.append({"end": fy_end, "filed": derive_on, "val": q4_val})
 
-    return pd.DataFrame(rows) if rows else pd.DataFrame(columns=["end", "filed", "val"])
+    if not rows:
+        return empty
+    return pd.DataFrame(rows).drop_duplicates(subset=["end", "filed"], keep="last")
 
 
 _SYNTH_COLS = ["end", "filed", "val", "duration_days", "form", "accn", "start"]
@@ -739,7 +777,7 @@ class PitQuery:
         # Inject synthetic Q4 rows derived from 10-K annual filings so that
         # December-FY companies (and others whose Q4 only appears in a 10-K)
         # are not falsely nullified by the staleness check.
-        sub = _with_derived_q4(sub, sub_k)
+        sub = _with_derived_q4(sub, sub_k, concept)
 
         result = _ttm_events(sub, min_periods=min_periods, max_span_days=max_ttm_span_days)
         if result.empty:
@@ -843,7 +881,7 @@ class PitQuery:
             combined = _combine_quarterly_sources(grp_all, grp_q_mask).sort_values("filed")
             if combined.empty:
                 continue
-            combined = _with_derived_q4(combined, grp_k)
+            combined = _with_derived_q4(combined, grp_k, concept)
             events = _ttm_events(combined, min_periods=min_periods, max_span_days=max_ttm_span_days)
             if not events.empty:
                 events["ticker"] = ticker

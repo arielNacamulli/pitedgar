@@ -94,6 +94,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ttm_cross_section` keeps the previous one with its own `filed` and
   `age_days` (NaN if there is none). `max_ttm_span_days` still caps the span,
   and `None` still turns the guard off.
+- **A Q4 is derived when Q1–Q3 are complete only after the 10-K** (#46). The Q4
+  (annual − Q1 − Q2 − Q3) used to need the three quarters filed by the 10-K
+  date, so a first XBRL year, whose Q1 arrives as next year's comparative, had
+  no Q4 and so no TTM for a year. It is now dated on the latest filing date of
+  the annual and the three quarters, never earlier, unless a Q4 is already
+  tagged by then (AIG: −5,145m at 2010-05-07).
+- **The derived-Q4 sanity check measures against the quarters too** (#46). A Q4
+  was rejected as absurd when over twice the annual, which dropped real Q4s
+  taking net income across zero (AA FY2022: annual −123m, Q4 −395m) or a
+  profitable year into a Q4 loss (AMGN 2017). Beyond twice the annual, a Q4 is
+  now kept when it is within twice the largest of Q1–Q3 and the annual is at
+  least 1/250 of that quarter (an annual tagged a thousand times too small, or
+  zero, sits below it). For revenue, capex and R&D, which can't be negative, a
+  Q4 below zero is still rejected: it means a quarter's value tagged as the year.
 - **Annual facts were lost when a Q4 fact shared their period end** (#44).
   Before about 2021 many 10-Ks tagged both the fiscal year and its fourth
   quarter, ending the same day; the parser kept one fact per period end per

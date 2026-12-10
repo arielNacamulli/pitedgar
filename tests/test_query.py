@@ -2038,10 +2038,14 @@ def test_derive_q4_rejects_non_monotonic_ends(tmp_path):
 
 
 def test_derive_q4_rejects_absurd_value(tmp_path):
-    """If |Q4_val| > |annual_val| * 2, the synthetic row must be skipped."""
+    """Beyond twice the annual, a Q4 over twice the largest of Q1-Q3 is skipped (#46).
+
+    An annual a thousand times too small (0.4 for 400) leaves Q4 = 0.4 − 400 = −399.6,
+    over 2 × 150. With the annual at 100, Q4 = −300 is a loss after three profitable
+    quarters, within 2 × 150, and is kept (the old rule, 2 × |annual|, rejected it).
+    """
     from pitedgar.query import _derive_q4_rows
 
-    # annual = 100, Q1+Q2+Q3 = 400 → Q4 = -300 → |Q4|=300 > 2*100=200 → skip
     df_q = pd.DataFrame(
         {
             "end": pd.to_datetime(["2023-03-31", "2023-06-30", "2023-09-30"]),
@@ -2053,12 +2057,12 @@ def test_derive_q4_rejects_absurd_value(tmp_path):
         {
             "end": pd.to_datetime(["2023-12-31"]),
             "filed": pd.to_datetime(["2024-02-01"]),
-            "val": [100.0],  # annual = 100, Q1+Q2+Q3 = 400 → Q4 = -300
+            "val": [0.4],
             "start": pd.to_datetime(["2023-01-01"]),
         }
     )
-    result = _derive_q4_rows(df_q, df_k)
-    assert result.empty
+    assert _derive_q4_rows(df_q, df_k).empty
+    assert _derive_q4_rows(df_q, df_k.assign(val=100.0))["val"].tolist() == [-300.0]
 
 
 # ---------------------------------------------------------------------------
@@ -2128,10 +2132,11 @@ def test_q4_skipped_when_ends_not_monotonic_quarterly_gap(tmp_path):
 
 
 def test_q4_skipped_when_absurd_value(tmp_path):
-    """Q4 must be skipped (with a warning) when |q4_val| > 2 * |annual_val|.
+    """Q4 must be skipped (with a warning) when it is over twice the annual and
+    over twice the largest of Q1-Q3 (#46).
 
-    annual=1000, Q1+Q2+Q3=5000 → q4_val = -4000.
-    abs(-4000) = 4000 > 2 * 1000 = 2000 → skip + warning.
+    annual=5 (a thousand times too small), Q1+Q2+Q3=5000 → Q4 = -4995.
+    4995 > 2 * 2000 = 4000 → skip + warning.
     """
     from loguru import logger as loguru_logger
 
@@ -2163,13 +2168,13 @@ def test_q4_skipped_when_absurd_value(tmp_path):
             "form": "10-Q",
             "accn": "Q3",
         },
-        # Annual = 1000, but Q1+Q2+Q3 = 5000 → q4_val = -4000 (absurd)
+        # Annual = 5, but Q1+Q2+Q3 = 5000 → q4_val = -4995 (absurd)
         {
             "ticker": "TSLA",
             "concept": CONCEPT,
             "end": "2025-12-31",
             "filed": "2026-02-05",
-            "val": 1000.0,
+            "val": 5.0,
             "form": "10-K",
             "accn": "K1",
         },
@@ -2600,51 +2605,117 @@ def test_ttm_explicit_q4_beats_the_one_derived_from_the_year(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture
-def aig_parquet(tmp_path):
-    """AIG NetIncomeLoss 2009-2010 ($m), shaped as in the live master after #44.
-
-    AIG's first XBRL 10-Q is for Q2 2009. Q1 2009 arrives only as the comparative
-    in the Q1 2010 10-Q (2010-05-07), after the FY2009 10-K, so that 10-K's Q4 can't
-    be derived. Q1 2009 to Q1 2010 spans 365 days, within the old 400-day span guard.
-    """
-    rows = [
-        # (start, end, filed, val, form)
-        ("2009-04-01", "2009-06-30", "2009-09-03", 1_822.0, "10-Q/A"),
-        ("2009-07-01", "2009-09-30", "2009-11-06", 455.0, "10-Q"),
-        ("2009-01-01", "2009-12-31", "2010-02-26", -10_949.0, "10-K"),
-        ("2009-01-01", "2009-03-31", "2010-05-07", -4_353.0, "10-Q"),
-        ("2010-01-01", "2010-03-31", "2010-05-07", 1_451.0, "10-Q"),
-        ("2010-04-01", "2010-06-30", "2010-08-06", -2_656.0, "10-Q"),
-        ("2010-07-01", "2010-09-30", "2010-11-05", -2_395.0, "10-Q"),
-        ("2010-01-01", "2010-12-31", "2011-02-24", 7_786.0, "10-K"),
-    ]
+def _flow_parquet(tmp_path, ticker, concept, rows):
+    """A pit_financials parquet from ``(start, end, filed, val, form)`` rows."""
     df = pd.DataFrame(rows, columns=["start", "end", "filed", "val", "form"])
     df[["start", "end", "filed"]] = df[["start", "end", "filed"]].apply(pd.to_datetime)
-    df.insert(0, "ticker", "AIG")
-    df.insert(1, "concept", NET_INCOME)
-    df["accn"] = "A-" + df["filed"].dt.strftime("%Y%m%d")
+    df.insert(0, "ticker", ticker)
+    df.insert(1, "concept", concept)
+    df["accn"] = ticker + "-" + df["filed"].dt.strftime("%Y%m%d")
     df["duration_days"] = (df["end"] - df["start"]).dt.days
     path = tmp_path / "pit_financials.parquet"
     df.to_parquet(path, index=False)
     return path
 
 
-def test_ttm_needs_four_consecutive_quarters_when_a_q4_is_missing(aig_parquet):
+# AIG NetIncomeLoss 2009-2010 ($m), shaped as in the live master after #44. AIG's first
+# XBRL 10-Q is for Q2 2009; Q1 2009 arrives only as the comparative in the Q1 2010 10-Q
+# (2010-05-07), after the FY2009 10-K (2010-02-26). Q1 2009 to Q1 2010 spans 365 days,
+# within the old 400-day span guard.
+AIG_Q1_2009 = ("2009-01-01", "2009-03-31", "2010-05-07", -4_353.0, "10-Q")
+AIG_ROWS = [
+    ("2009-04-01", "2009-06-30", "2009-09-03", 1_822.0, "10-Q/A"),
+    ("2009-07-01", "2009-09-30", "2009-11-06", 455.0, "10-Q"),
+    ("2009-01-01", "2009-12-31", "2010-02-26", -10_949.0, "10-K"),
+    AIG_Q1_2009,
+    ("2010-01-01", "2010-03-31", "2010-05-07", 1_451.0, "10-Q"),
+    ("2010-04-01", "2010-06-30", "2010-08-06", -2_656.0, "10-Q"),
+    ("2010-07-01", "2010-09-30", "2010-11-05", -2_395.0, "10-Q"),
+    ("2010-01-01", "2010-12-31", "2011-02-24", 7_786.0, "10-K"),
+]
+
+
+@pytest.fixture
+def aig_parquet(tmp_path):
+    return _flow_parquet(tmp_path, "AIG", NET_INCOME, AIG_ROWS)
+
+
+@pytest.fixture
+def aig_without_q1_2009(tmp_path):
+    """AIG with Q1 2009 never filed: FY2009's Q4 is neither tagged nor derivable."""
+    return _flow_parquet(tmp_path, "AIG", NET_INCOME, [r for r in AIG_ROWS if r != AIG_Q1_2009])
+
+
+def test_ttm_needs_four_consecutive_quarters_when_a_q4_is_missing(aig_without_q1_2009):
     """No TTM until FY2010's derived Q4 closes a run of four consecutive quarters.
 
-    Q1-Q3 2009 with Q1 2010 (2010-05-07), and the next two filings' sets, skip Q4 2009.
+    Q2-Q3 2009 with Q1-Q2 2010 (2010-08-06), and Q3 2009 with Q1-Q3 2010, skip Q4 2009.
     """
-    ttm = PitQuery(aig_parquet).ttm("AIG", NET_INCOME)
+    ttm = PitQuery(aig_without_q1_2009).ttm("AIG", NET_INCOME)
     assert list(zip(ttm["filed"], ttm["ttm_val"], ttm["ttm_end_min"], strict=True)) == [
         (pd.Timestamp("2011-02-24"), 7_786.0, pd.Timestamp("2010-03-31")),
     ]
 
 
-def test_ttm_cross_section_has_no_value_while_a_q4_is_missing(aig_parquet):
-    xs = PitQuery(aig_parquet).ttm_cross_section(NET_INCOME, ["2010-05-10", "2010-12-01", "2011-03-01"])
+def test_ttm_cross_section_has_no_value_while_a_q4_is_missing(aig_without_q1_2009):
+    xs = PitQuery(aig_without_q1_2009).ttm_cross_section(
+        NET_INCOME, ["2010-08-10", "2010-12-01", "2011-03-01"]
+    )
     assert xs["ttm_val"].isna().tolist() == [True, True, False]
     assert xs["ttm_val"].iloc[-1] == 7_786.0
+
+
+def test_ttm_derives_the_q4_once_q1_to_q3_complete_after_the_10k(aig_parquet):
+    """FY2009's Q4 (−10,949 − (−4,353 + 1,822 + 455) = −8,873) is dated 2010-05-07.
+
+    That is when Q1 2009, its last input, was filed, so the TTM there is
+    FY2009 − Q1 2009 + Q1 2010 = −5,145, and nothing is known on 2010-03-01.
+    """
+    q = PitQuery(aig_parquet)
+    ttm = q.ttm("AIG", NET_INCOME)
+    assert list(zip(ttm["filed"], ttm["ttm_val"], ttm["ttm_end_min"], strict=True)) == [
+        (pd.Timestamp("2010-05-07"), -5_145.0, pd.Timestamp("2009-06-30")),
+        (pd.Timestamp("2010-08-06"), -9_623.0, pd.Timestamp("2009-09-30")),
+        (pd.Timestamp("2010-11-05"), -12_473.0, pd.Timestamp("2009-12-31")),
+        (pd.Timestamp("2011-02-24"), 7_786.0, pd.Timestamp("2010-03-31")),
+    ]
+    xs = q.ttm_cross_section(NET_INCOME, ["2010-03-01", "2010-05-10", "2011-03-01"])
+    assert xs["ttm_val"].isna().tolist() == [True, False, False]
+    assert xs["ttm_val"].iloc[1:].tolist() == [-5_145.0, 7_786.0]
+    assert xs["filed"].iloc[1:].tolist() == [pd.Timestamp("2010-05-07"), pd.Timestamp("2011-02-24")]
+
+
+def test_ttm_late_q4_derivation_does_not_replace_a_tagged_q4(tmp_path):
+    """The 10-K tags Q4 (100); annual − Q1 − Q2 − Q3 (410 − 300 = 110), derivable only
+    once Q1 arrives as a comparative, does not replace it (#44's tie-break)."""
+    rows = [
+        ("2022-04-01", "2022-06-30", "2022-08-01", 100.0, "10-Q"),
+        ("2022-07-01", "2022-09-30", "2022-11-01", 100.0, "10-Q"),
+        ("2022-01-01", "2022-12-31", "2023-02-15", 410.0, "10-K"),
+        ("2022-10-01", "2022-12-31", "2023-02-15", 100.0, "10-K"),
+        ("2022-01-01", "2022-03-31", "2023-05-01", 100.0, "10-Q"),
+        ("2023-01-01", "2023-03-31", "2023-05-01", 100.0, "10-Q"),
+    ]
+    q = PitQuery(_flow_parquet(tmp_path, "X", CONCEPT, rows))
+    ttm = q.ttm("X", CONCEPT)
+    assert list(zip(ttm["filed"], ttm["ttm_val"], strict=True)) == [(pd.Timestamp("2023-05-01"), 400.0)]
+
+
+def test_ttm_derives_a_q4_that_takes_net_income_across_zero(tmp_path):
+    """AA FY2022 ($m): Q1-Q3 = 469 + 549 − 746 = 272, year −123, so Q4 = −395.
+
+    |Q4| is over twice the year's |−123| but within twice the largest quarter (746).
+    """
+    rows = [
+        ("2022-01-01", "2022-03-31", "2022-05-05", 469.0, "10-Q"),
+        ("2022-04-01", "2022-06-30", "2022-07-25", 549.0, "10-Q"),
+        ("2022-07-01", "2022-09-30", "2022-10-27", -746.0, "10-Q"),
+        ("2022-01-01", "2022-12-31", "2023-02-23", -123.0, "10-K"),
+    ]
+    ttm = PitQuery(_flow_parquet(tmp_path, "AA", NET_INCOME, rows)).ttm("AA", NET_INCOME)
+    assert list(zip(ttm["filed"], ttm["ttm_val"], ttm["ttm_end_max"], strict=True)) == [
+        (pd.Timestamp("2023-02-23"), -123.0, pd.Timestamp("2022-12-31")),
+    ]
 
 
 def test_ttm_rejects_a_second_end_inside_one_quarter(tmp_path):
@@ -2668,3 +2739,37 @@ def test_ttm_rejects_a_second_end_inside_one_quarter(tmp_path):
     q = PitQuery(path)
     assert q.ttm("X", CONCEPT).empty
     assert q.ttm("X", CONCEPT, max_ttm_span_days=None)["ttm_val"].tolist() == [400.0]
+
+
+def test_derived_q4_rejected_when_the_annual_is_a_thousandfold_too_small(tmp_path):
+    """BGC FY2023 ($): Q1-Q3 = 18,978k − 19,704k + 17,046k, annual tagged 38,775 for 38,775k.
+
+    Q4 = −16.28m is within twice the largest quarter, but an annual under 1/250 of
+    it is the signature of a thousandfold scale error. The true annual keeps it.
+    """
+    quarters = [
+        ("2023-01-01", "2023-03-31", "2023-05-01", 18_978_000.0, "10-Q"),
+        ("2023-04-01", "2023-06-30", "2023-08-01", -19_704_000.0, "10-Q"),
+        ("2023-07-01", "2023-09-30", "2023-11-01", 17_046_000.0, "10-Q"),
+    ]
+    for annual, expected in [(38_775.0, []), (38_775_000.0, [38_775_000.0])]:
+        rows = [*quarters, ("2023-01-01", "2023-12-31", "2024-02-28", annual, "10-K")]
+        ttm = PitQuery(_flow_parquet(tmp_path, "BGC", NET_INCOME, rows)).ttm("BGC", NET_INCOME)
+        assert ttm["ttm_val"].tolist() == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(("concept", "kept"), [(NET_INCOME, True), (CONCEPT, False)])
+def test_derived_q4_below_zero_only_for_a_concept_that_can_be_negative(tmp_path, concept, kept):
+    """Three quarters of about 2.55bn and an annual of 2.55bn give Q4 = −5.13bn.
+
+    For net income that is a real Q4 loss (AMGN 2017's tax-reform quarter has this
+    shape); for revenue it is a quarter's value tagged as the year (OMI FY2023).
+    """
+    rows = [
+        ("2023-01-01", "2023-03-31", "2023-05-01", 2_522_849.0, "10-Q"),
+        ("2023-04-01", "2023-06-30", "2023-08-01", 2_563_226.0, "10-Q"),
+        ("2023-07-01", "2023-09-30", "2023-11-01", 2_591_742.0, "10-Q"),
+        ("2023-01-01", "2023-12-31", "2024-02-20", 2_552_572.0, "10-K"),
+    ]
+    ttm = PitQuery(_flow_parquet(tmp_path, "X", concept, rows)).ttm("X", concept)
+    assert ttm["ttm_val"].tolist() == ([2_552_572.0] if kept else [])
