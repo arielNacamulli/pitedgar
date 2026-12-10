@@ -35,11 +35,13 @@ def archive(tmp_path: Path, name: str) -> Path:
     return path
 
 
-def synthetic(tmp_path: Path, num_rows: list[str], dims: dict[str, str], name: str = "x") -> Path:
+def synthetic(
+    tmp_path: Path, num_rows: list[str], dims: dict[str, str], name: str = "x", footnote: str = ""
+) -> Path:
     """An FSNDS archive with one 10-K (CIK 42, filed 2020-02-28) and the given num rows.
 
     Each num row is ``tag version ddate uom dimh dimn value datp``, space-separated;
-    a value of ``nil`` is an empty one.
+    a value of ``nil`` is an empty one. ``footnote`` goes verbatim into every row.
     """
     fixture = FIXTURES / "2024_10"
     sub_header = (fixture / "sub.tsv").read_text().splitlines()[0].split("\t")
@@ -60,6 +62,7 @@ def synthetic(tmp_path: Path, num_rows: list[str], dims: dict[str, str], name: s
             dimh=dimh,
             iprx="0",
             value="" if value == "nil" else value,
+            footnote=footnote,
             dimn=dimn,
             datp=datp,
         )
@@ -160,6 +163,74 @@ class TestExtractCoverShares:
             {"0xa": "ClassOfStock=CommonClassA;"},
         )
         assert dei_class.extract_cover_shares(path)["val"].tolist() == [5.0]
+
+    def test_a_quoted_value_holding_a_tab_is_one_value(self, tmp_path):
+        # 2024_10 dim.tsv line 37114: a quoted InvestmentIdentifier member with a tab inside
+        investment = '"InvestmentIdentifier=Debt Investments Healthcare Services\tSenior Secured;"'
+        path = synthetic(
+            tmp_path,
+            ["EntityCommonStockSharesOutstanding dei/2019 20200131 shares 0xa 1 5.0000 0.0"],
+            {"0xff": investment, "0xa": "ClassOfStock=CommonClassA;"},
+        )
+        row = dei_class.extract_cover_shares(path).iloc[0]
+        assert (row["member"], row["val"]) == ("CommonClassA", 5.0)
+
+    def test_a_quoted_footnote_holding_a_tab_leaves_the_count_whole(self, tmp_path):
+        path = synthetic(
+            tmp_path,
+            ["EntityCommonStockSharesOutstanding dei/2019 20200131 shares 0xa 1 5.0000 0.0"],
+            {"0xa": "ClassOfStock=CommonClassA;"},
+            footnote='"As of the cover date\tper the transfer agent"',
+        )
+        row = dei_class.extract_cover_shares(path).iloc[0]
+        assert (row["member"], row["val"], row["end"]) == ("CommonClassA", 5.0, pd.Timestamp("2020-01-31"))
+
+    def test_a_quoted_member_holding_a_tab_is_unquoted(self, tmp_path):
+        path = synthetic(
+            tmp_path,
+            ["EntityCommonStockSharesOutstanding dei/2019 20200131 shares 0xa 1 5.0000 0.0"],
+            {"0xa": '"ClassOfStock=Class A\tVoting;"'},
+        )
+        row = dei_class.extract_cover_shares(path).iloc[0]
+        assert (row["axis"], row["member"], row["segments"]) == (
+            "ClassOfStock",
+            "Class A\tVoting",
+            "ClassOfStock=Class A\tVoting;",
+        )
+
+    def test_a_footnote_opening_a_quote_it_never_closes_swallows_nothing(self, tmp_path):
+        # 2016q2 num.tsv line 4069643: a footnote cut short before its closing quote
+        path = synthetic(
+            tmp_path,
+            [
+                "EntityCommonStockSharesOutstanding dei/2019 20200131 shares 0xa 1 5.0000 0.0",
+                "EntityCommonStockSharesOutstanding dei/2019 20200131 shares 0xb 1 7.0000 0.0",
+            ],
+            {"0xa": "ClassOfStock=CommonClassA;", "0xb": "ClassOfStock=CommonClassB;"},
+            footnote='"Pursuant to the IDR Giveback Amendment, IDR payments to',
+        )
+        assert counts(dei_class.extract_cover_shares(path), "0000000042") == {
+            "CommonClassA": 5.0,
+            "CommonClassB": 7.0,
+        }
+
+    def test_a_count_with_a_stray_tab_fails_loud(self, tmp_path):
+        path = synthetic(
+            tmp_path,
+            ["EntityCommonStockSharesOutstanding dei/2019 20200131 shares 0xa 1 5.0000 0.0"],
+            {"0xa": "ClassOfStock=CommonClassA;"},
+            footnote="unquoted\ttab",
+        )
+        with pytest.raises(dei_class.DeiClassError, match=r"x_notes\.zip num\.tsv record 2: 17 values"):
+            dei_class.extract_cover_shares(path)
+
+    def test_a_stray_tab_in_a_record_not_needed_is_skipped(self, tmp_path):
+        path = synthetic(
+            tmp_path,
+            ["EntityCommonStockSharesOutstanding dei/2019 20200131 shares 0xa 1 5.0000 0.0"],
+            {"0xff": "InvestmentIdentifier=Debt\tSenior;", "0xa": "ClassOfStock=CommonClassA;"},
+        )
+        assert dei_class.extract_cover_shares(path)["member"].tolist() == ["CommonClassA"]
 
     def test_a_changed_layout_fails_loud(self, tmp_path):
         path = tmp_path / "bad_notes.zip"

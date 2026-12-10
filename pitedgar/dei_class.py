@@ -28,8 +28,6 @@ Decision record (arielNacamulli/pitedgar#45):
 
 from __future__ import annotations
 
-import csv
-import io
 import re
 import zipfile
 from pathlib import Path
@@ -58,32 +56,61 @@ class DeiClassError(RuntimeError):
     """The class-dimensioned share counts cannot be built as requested."""
 
 
-def _read_tsv(raw: bytes, name: str, columns: list[str]) -> pd.DataFrame:
-    """FSNDS tables are tab-separated and unquoted: every value is text, empty is ``""``."""
-    df = pd.read_csv(
-        io.BytesIO(raw),
-        sep="\t",
-        dtype=str,
-        quoting=csv.QUOTE_NONE,
-        keep_default_na=False,
-        usecols=lambda c: c in columns,
-    )
-    missing = set(columns) - set(df.columns)
-    if missing:
-        raise DeiClassError(f"{name} layout changed: missing columns {sorted(missing)}")
-    return df[columns]
+def _rejoin_quoted(values: list[bytes]) -> list[bytes]:
+    """Values with a quoted run spanning tabs (``"a<TAB>b"``) put back together."""
+    out: list[bytes] = []
+    i = 0
+    while i < len(values):
+        j = i
+        if values[i].startswith(b'"') and not (len(values[i]) > 1 and values[i].endswith(b'"')):
+            j = next((j for j in range(i + 1, len(values)) if values[j].endswith(b'"')), i)
+        out.append(b"\t".join(values[i : j + 1]))
+        i = j + 1
+    return out
 
 
-def _cover_lines(zf: zipfile.ZipFile) -> bytes:
-    """The header and the lines of ``num.tsv`` naming the cover-page tag, streamed.
+def _text(value: bytes) -> str:
+    """A value as text, a quoted value (``"..."``, quotes doubled inside) unquoted."""
+    if len(value) > 1 and value.startswith(b'"') and value.endswith(b'"'):
+        value = value[1:-1].replace(b'""', b'"')
+    return value.decode("utf-8", errors="replace")
 
-    A quarter's ``num.tsv`` runs to gigabytes; the tag's rows are a few thousand.
+
+def _scan_tsv(zf: zipfile.ZipFile, name: str, columns: list[str], key: str, keys: set[str]) -> pd.DataFrame:
+    """The ``columns`` of the records of one FSNDS table whose ``key`` value is in ``keys``.
+
+    The table is streamed line by line (a quarter's ``num.tsv`` runs to
+    gigabytes, the rows kept are a few thousand). FSNDS quotes loosely: a value
+    holding a tab is double-quoted (2024_10 ``dim.tsv``, an ``InvestmentIdentifier``
+    member), yet a footnote can open a quote it never closes (2016q2 ``num.tsv``,
+    cut short), which would swallow thousands of lines read as CSV. So a line
+    is a record: it is split on tabs and, only when that gives too many values,
+    quoted runs are rejoined. Every value is text, empty is ``""``. A kept
+    record whose values still don't match the header fails loud, as they cannot
+    be told apart; such a record not kept is skipped.
     """
-    needle = f"\t{TAG}\t".encode()
-    with zf.open("num.tsv") as f:
-        kept = [f.readline()]
-        kept.extend(line for line in f if needle in line)
-    return b"".join(kept)
+    wanted = {k.encode() for k in keys}
+    with zf.open(name) as f:
+        header = f.readline().rstrip(b"\r\n").decode().split("\t")
+        missing = set(columns) - set(header)
+        if missing:
+            raise DeiClassError(f"{name} layout changed: missing columns {sorted(missing)}")
+        at = [header.index(c) for c in columns]
+        k = header.index(key)
+        rows = []
+        for n, line in enumerate(f, start=2):
+            head = line.split(b"\t", k + 1)
+            if len(head) <= k or head[k] not in wanted:
+                continue
+            values = line.rstrip(b"\r\n").split(b"\t")
+            if len(values) > len(header):
+                values = _rejoin_quoted(values)
+            if len(values) != len(header):
+                raise DeiClassError(
+                    f"{Path(str(zf.filename)).name} {name} record {n}: {len(values)} values, {len(header)} expected"
+                )
+            rows.append([_text(values[i]) for i in at])
+    return pd.DataFrame(rows, columns=columns, dtype=str)
 
 
 def extract_cover_shares(archive: str | Path) -> pd.DataFrame:
@@ -95,16 +122,15 @@ def extract_cover_shares(archive: str | Path) -> pd.DataFrame:
     dimension text (``""`` without one), ``val`` a float.
     """
     with zipfile.ZipFile(archive) as zf:
-        num = _read_tsv(_cover_lines(zf), "num.tsv", NUM_COLUMNS)
-        sub = _read_tsv(zf.read("sub.tsv"), "sub.tsv", SUB_COLUMNS)
-        dim = _read_tsv(zf.read("dim.tsv"), "dim.tsv", DIM_COLUMNS)
+        num = _scan_tsv(zf, "num.tsv", NUM_COLUMNS, "tag", {TAG})
+        num = num[
+            num["version"].str.startswith("dei/")
+            & (num["uom"] == "shares")
+            & (num["value"] != "")  # a nil fact is no count
+        ]
+        sub = _scan_tsv(zf, "sub.tsv", SUB_COLUMNS, "adsh", set(num["adsh"]))
+        dim = _scan_tsv(zf, "dim.tsv", DIM_COLUMNS, "dimhash", set(num["dimh"]))
 
-    num = num[
-        (num["tag"] == TAG)
-        & num["version"].str.startswith("dei/")
-        & (num["uom"] == "shares")
-        & (num["value"] != "")  # a nil fact is no count
-    ]
     df = num.merge(sub, on="adsh", how="inner").merge(
         dim.drop_duplicates("dimhash"), left_on="dimh", right_on="dimhash", how="left"
     )
@@ -193,7 +219,7 @@ def download_notes_archives(
                 part.unlink(missing_ok=True)
             _write_parquet_atomic(df, path, index=False)
             if progress:
-                print(f"  {name}: {len(df):,} cover share counts")
+                print(f"  {name}: {len(df):,} cover share counts", flush=True)
         paths.append(path)
     return paths
 

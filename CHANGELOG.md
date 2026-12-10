@@ -19,7 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every CIK, every form), PIT by `filed`. `end` is the exact as-of date of the
   count. FSNDS rounds the date to a month end, and the build undoes that.
   The first run downloads about 28 GB, once: each archive leaves a slim
-  slice under `fsnds/` and its zip is deleted. Duplicates and conflicting
+  slice under `fsnds/` and its zip is deleted. FSNDS quotes loosely (a value
+  holding a tab is quoted, yet a cut-short footnote can open a quote it never
+  closes), so each line is a record, split on tabs, with a quoted run rejoined
+  only when the line has too many values; a needed record that still doesn't
+  fit fails loud. Duplicates and conflicting
   counts are reported in `dei_class_shares.report.json`, and rows carry the
   `dei_shares` quality flags, per class. Decision record in
   `pitedgar/dei_class.py` and issue #45.
