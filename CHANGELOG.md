@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Cover-page share counts per share class** (#45): `pitedgar dei-class`
+  builds `dei_class_shares.parquet`. For each XBRL filing it holds every
+  `dei:EntityCommonStockSharesOutstanding` fact with its dimension: the
+  undimensioned total and each class count, with the class member
+  (`axis` `ClassOfStock`, `member` e.g. `CommonClassA`). Multi-class issuers
+  tag their cover counts per class, which companyfacts (and so `dei_shares`)
+  drops. Alphabet's A/B/C, Erie's A/B and Berkshire's A/B are there. The
+  source is the SEC Financial Statement and Notes data sets (2009 onward,
+  every CIK, every form), PIT by `filed`. `end` is the exact as-of date of the
+  count. FSNDS rounds the date to a month end, and the build undoes that.
+  The first run downloads about 28 GB, once: each archive leaves a slim
+  slice under `fsnds/` and its zip is deleted. Duplicates and conflicting
+  counts are reported in `dei_class_shares.report.json`, and rows carry the
+  `dei_shares` quality flags, per class. Decision record in
+  `pitedgar/dei_class.py` and issue #45.
+- `pitedgar.dei.quality_flags`: the `dei_shares` quality rule, public so
+  `dei_class` applies the same flags.
 - **`pitedgar map --issuers FILE`** (#43): takes the issuer map from a CSV of
   `ticker,cik` rows, replacing the stored one, with no EDGAR lookup (and no
   `--identity`). For callers that know each issuer's CIK: `map --tickers`

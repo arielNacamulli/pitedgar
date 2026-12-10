@@ -208,6 +208,29 @@ def cmd_sic(identity: str, data_dir: str, out: str | None, force: bool) -> None:
     click.echo(f"written: {out_path}")
 
 
+@cli.command("dei-class")
+@click.option("--identity", required=True, help='SEC identity string, e.g. "Name name@email.com".')
+@click.option("--data-dir", default="./data", show_default=True)
+@click.option("--out", default=None, help="Output path (default: <data-dir>/dei_class_shares.parquet).")
+@click.option("--force", is_flag=True, default=False, help="Re-download every FSNDS archive.")
+def cmd_dei_class(identity: str, data_dir: str, out: str | None, force: bool) -> None:
+    """Build cover-page share counts per share class from the SEC Financial Statement and Notes data sets."""
+    from pitedgar.dei_class import build_dei_class_shares, download_notes_archives  # noqa: PLC0415
+
+    config = _build_config(identity, data_dir)
+    store = ArtefactStore.from_config(config)
+    click.echo("Ensuring FSNDS archive slices (immutable once published; the first run downloads ~28 GB)...")
+    paths = download_notes_archives(store.fsnds_dir, config.edgar_identity, force=force, progress=True)
+    df, report = build_dei_class_shares(paths)
+    out_path = store.write_dei_class_shares(df, report, dest=out)
+    click.echo(
+        f"dei_class_shares: {report['rows']:,} rows, {report['filings']:,} filings, {report['ciks']:,} CIKs, "
+        f"filed {report['filed_span'][0]} -> {report['filed_span'][1]}"
+    )
+    click.echo(f"rows by axis: {report['rows_by_axis']}; quality: {report['quality']}")
+    click.echo(f"written: {out_path}")
+
+
 @cli.command("query")
 @click.option("--ticker", required=True)
 @click.option("--concept", required=True, help='e.g. "us-gaap:Revenues"')

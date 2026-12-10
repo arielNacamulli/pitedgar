@@ -24,6 +24,7 @@ pitedgar map --issuers issuers.csv           # ticker,cik rows taken as the map,
 pitedgar fetch --identity "Name name@email.com"
 pitedgar build
 pitedgar query --ticker AAPL --concept Revenues --as-of 2023-01-01
+pitedgar dei-class --identity "Name name@email.com"   # per-class cover share counts (first run: ~28 GB download)
 ```
 
 ## Architecture
@@ -41,7 +42,9 @@ This is a 4-stage point-in-time financial data pipeline for SEC EDGAR data. "Poi
 
 **`store.py`** — `ArtefactStore` is the data directory: the only place that knows artefact file names (layout in its module docstring), reads and writes each artefact atomically, and decides whether a cached `pit_financials.parquet` is current (from the provenance recorded in its parquet footer). The issuer map has one shape everywhere: ticker-indexed, `cik` as a 10-digit string (`normalize_issuer_map`; CIK padding is `util.normalize_cik`). New stages read and write through the store; never hardcode a file name.
 
-**`cli.py`** — Click-based CLI wrapping the pipeline stages, plus `dei` and `sic`. All commands take `--data-dir`; those that contact SEC (`map --tickers`, `fetch`, `sic`) take `--identity` (SEC User-Agent string), validated by `PitEdgarConfig`. A missing artefact surfaces as an `ArtefactMissingError` naming the step to run.
+**`dei.py`, `sic.py`, `dei_class.py`** — side stages beside the pipeline. `dei` reads cover-page share counts from companyfacts, which hold no dimensioned fact. `sic` builds the PIT SIC series from the Financial Statement Data Sets (`fsds/`). `dei_class` builds per-class cover-page share counts from the Financial Statement and Notes data sets (`fsnds/`; a month-end-rounded `ddate` minus `datp` days is the exact date). Each source decision is recorded in its module docstring.
+
+**`cli.py`** — Click-based CLI wrapping the pipeline stages, plus `dei`, `sic` and `dei-class`. All commands take `--data-dir`; those that contact SEC (`map --tickers`, `fetch`, `sic`, `dei-class`) take `--identity` (SEC User-Agent string), validated by `PitEdgarConfig`. A missing artefact surfaces as an `ArtefactMissingError` naming the step to run.
 
 **Data flow:** `data/ticker_cik_map.parquet` → `data/companyfacts/*.json` → `data/pit_financials.parquet`
 

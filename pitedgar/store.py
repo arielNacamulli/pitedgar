@@ -13,6 +13,9 @@ the file names below appear nowhere else in the package::
         fsds/                     FSDS quarterly slices       pitedgar sic
         pit_sic.parquet           PIT SIC series, plus        pitedgar sic
           pit_sic.report.json     its defect report
+        fsnds/                    FSNDS archive slices        pitedgar dei-class
+        dei_class_shares.parquet  cover share counts per      pitedgar dei-class
+          .report.json            class, plus its report
 
 The layout is a contract: downstream readers (pitdata, users' scripts) open
 these paths directly.
@@ -252,6 +255,14 @@ class ArtefactStore:
     def pit_sic_path(self) -> Path:
         return self.data_dir / "pit_sic.parquet"
 
+    @property
+    def fsnds_dir(self) -> Path:
+        return self.data_dir / "fsnds"
+
+    @property
+    def dei_class_shares_path(self) -> Path:
+        return self.data_dir / "dei_class_shares.parquet"
+
     def require(self, path: Path) -> Path:
         """``path`` if it exists, else :class:`ArtefactMissingError` naming the step that makes it."""
         if Path(path).exists():
@@ -263,6 +274,7 @@ class ArtefactStore:
             self.financials_path: "Run `pitedgar build` first to create it.",
             self.dei_shares_path: "Run `pitedgar dei` first to create it.",
             self.pit_sic_path: "Run `pitedgar sic` first to create it.",
+            self.dei_class_shares_path: "Run `pitedgar dei-class` first to create it.",
         }
         raise ArtefactMissingError(Path(path), made_by.get(Path(path), ""))
 
@@ -327,7 +339,7 @@ class ArtefactStore:
         }
         _write_parquet_atomic(master, self.financials_path, index=False, provenance=provenance)
 
-    # dei_shares and pit_sic --------------------------------------------------
+    # dei_shares, pit_sic and dei_class_shares ---------------------------------
 
     def read_dei_shares(self) -> pd.DataFrame:
         return pd.read_parquet(self.require(self.dei_shares_path))
@@ -347,6 +359,17 @@ class ArtefactStore:
         """Store the PIT SIC series and its report (at ``dest`` instead, if given); return the series path."""
         path = Path(dest) if dest is not None else self.pit_sic_path
         _write_frame_and_report(series, report, path)
+        return path
+
+    def read_dei_class_shares(self) -> pd.DataFrame:
+        return pd.read_parquet(self.require(self.dei_class_shares_path))
+
+    def write_dei_class_shares(
+        self, shares: pd.DataFrame, report: dict[str, Any], dest: str | Path | None = None
+    ) -> Path:
+        """Store the per-class cover share counts and their report (at ``dest`` instead, if given)."""
+        path = Path(dest) if dest is not None else self.dei_class_shares_path
+        _write_frame_and_report(shares, report, path)
         return path
 
     def _financials_inputs(self, issuers: pd.DataFrame, config: PitEdgarConfig) -> dict[str, Any]:

@@ -652,6 +652,70 @@ def test_sic_rejects_a_malformed_identity_before_any_request(runner, tmp_path, m
     assert calls == []
 
 
+# --- dei-class -------------------------------------------------------------
+
+
+def _fake_fsnds(monkeypatch, tmp_path):
+    """Serve the FSNDS index and its one archive (Alphabet's and Erie's 10-Qs) from the test fixtures."""
+    from pitedgar import dei_class as dei_class_mod
+    from tests.test_dei_class import FakeSec, archive
+
+    fake = FakeSec({"2024_10_notes.zip": archive(tmp_path, "2024_10").read_bytes()})
+    monkeypatch.setattr(dei_class_mod.requests, "get", fake)
+    return fake
+
+
+def test_dei_class_builds_the_series_under_the_data_dir(runner, tmp_path, monkeypatch):
+    fake = _fake_fsnds(monkeypatch, tmp_path)
+    data = tmp_path / "data"
+
+    result = runner.invoke(cli, ["dei-class", "--identity", "Test test@example.com", "--data-dir", str(data)])
+
+    assert result.exit_code == 0, result.output
+    assert (data / "fsnds" / "dei_2024_10_notes.parquet").exists()
+    df = pd.read_parquet(data / "dei_class_shares.parquet")
+    assert sorted(df.loc[df["cik"] == "0001652044", "member"]) == [
+        "CapitalClassC",
+        "CommonClassA",
+        "CommonClassB",
+    ]
+    report = json.loads((data / "dei_class_shares.report.json").read_text())
+    assert report["filings"] == 2
+    assert "dei_class_shares: 5 rows, 2 filings, 2 CIKs" in result.output
+
+    # published archives are immutable: a second run only reads the index again
+    fake.urls.clear()
+    again = runner.invoke(cli, ["dei-class", "--identity", "Test test@example.com", "--data-dir", str(data)])
+    assert again.exit_code == 0, again.output
+    assert len(fake.urls) == 1
+
+
+def test_dei_class_out_option_moves_series_and_report(runner, tmp_path, monkeypatch):
+    _fake_fsnds(monkeypatch, tmp_path)
+    data = tmp_path / "data"
+    out = tmp_path / "custom" / "classes.parquet"
+
+    result = runner.invoke(
+        cli,
+        ["dei-class", "--identity", "Test test@example.com", "--data-dir", str(data), "--out", str(out)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert out.exists()
+    assert (tmp_path / "custom" / "classes.report.json").exists()
+    assert not (data / "dei_class_shares.parquet").exists()
+
+
+def test_dei_class_rejects_a_malformed_identity_before_any_request(runner, tmp_path, monkeypatch):
+    fake = _fake_fsnds(monkeypatch, tmp_path)
+
+    result = runner.invoke(cli, ["dei-class", "--identity", "not-an-identity", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code != 0
+    assert "identity" in result.output.lower()
+    assert fake.urls == []
+
+
 # --- build runs offline ----------------------------------------------------
 
 

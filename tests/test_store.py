@@ -37,6 +37,8 @@ def test_layout_is_the_on_disk_contract(tmp_path):
     assert store.dei_shares_path == tmp_path / "dei_shares.parquet"
     assert store.fsds_dir == tmp_path / "fsds"
     assert store.pit_sic_path == tmp_path / "pit_sic.parquet"
+    assert store.fsnds_dir == tmp_path / "fsnds"
+    assert store.dei_class_shares_path == tmp_path / "dei_class_shares.parquet"
 
 
 def test_facts_dir_can_live_elsewhere(tmp_path):
@@ -290,11 +292,25 @@ def test_pit_sic_is_written_with_its_report(tmp_path):
     assert (tmp_path / "out" / "sic.report.json").exists()
 
 
+def test_dei_class_shares_are_written_with_their_report(tmp_path):
+    store = ArtefactStore(tmp_path)
+    df = pd.DataFrame({"cik": ["0001652044"], "member": ["CommonClassA"], "val": [5.8e9]})
+    assert store.write_dei_class_shares(df, {"rows": 1}) == store.dei_class_shares_path
+    pd.testing.assert_frame_equal(store.read_dei_class_shares(), df)
+    assert json.loads((tmp_path / "dei_class_shares.report.json").read_text()) == {"rows": 1}
+
+    elsewhere = tmp_path / "out" / "classes.parquet"
+    store.write_dei_class_shares(df, {"rows": 1}, dest=elsewhere)
+    assert (tmp_path / "out" / "classes.report.json").exists()
+
+
 def test_missing_derived_artefacts_name_their_step(tmp_path):
     store = ArtefactStore(tmp_path)
     with pytest.raises(ArtefactMissingError, match="pitedgar dei"):
         store.read_dei_shares()
     with pytest.raises(ArtefactMissingError, match="pitedgar sic"):
         store.read_pit_sic()
+    with pytest.raises(ArtefactMissingError, match="pitedgar dei-class"):
+        store.read_dei_class_shares()
     with pytest.raises(ArtefactMissingError, match="pitedgar fetch"):
         store.require(store.facts_dir)

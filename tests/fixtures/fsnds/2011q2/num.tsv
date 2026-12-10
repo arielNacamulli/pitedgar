@@ -1,0 +1,5 @@
+adsh	tag	version	ddate	qtrs	uom	dimh	iprx	value	footnote	footlen	dimn	coreg	durp	datp	dcml
+0001157523-11-002891	EntityCommonStockSharesOutstanding	dei/2011	20110430	0	shares	0x00000000	0	941481.0000		0	0		0.0	1.0	32767
+0001157523-11-002891	EntityCommonStockSharesOutstanding	dei/2011	20110430	0	shares	0x64aab115e615b3ad72099cbe43ef2567	0	941481.0000		0	1		0.0	1.0	32767
+0001157523-11-002891	EntityCommonStockSharesOutstanding	dei/2011	20110430	0	shares	0x6df06486a1a89a35bb0fea17ed08fc42	0	1061009224.0000		0	1		0.0	1.0	32767
+0001157523-11-002891	EntityPublicFloat	dei/2011	20100630	0	USD	0x00000000	0	139782000000.0000		0	0		0.0	0.0	-6

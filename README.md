@@ -77,7 +77,18 @@ pitedgar build
 
 # Query a single value
 pitedgar query --ticker AAPL --concept us-gaap:Revenues --as-of 2023-06-30
+
+# Cover-page share counts per share class (multi-class issuers), from the
+# SEC Financial Statement and Notes data sets; the first run downloads ~28 GB
+pitedgar dei-class --identity "Name name@email.com"
 ```
+
+`dei_class_shares.parquet` has one row per cover-page share count of every
+XBRL filing since 2009: `cik, accession, form, filed, period, end, axis, member,
+segments, val, quality`. A class count has `axis == "ClassOfStock"` and its
+class in `member` (`CommonClassA`, `CapitalClassC`, …). An undimensioned
+total has neither. `end` is the count's as-of date and `filed` is the
+point-in-time stamp.
 
 `map --tickers` asks EDGAR who holds each ticker *today*, which is the wrong
 company for a recycled ticker (an old index member whose symbol was later
@@ -89,7 +100,8 @@ labels, but a label with two CIKs is rejected.
 
 Everything lives under `--data-dir` (default `./data`); `pitedgar.store`
 documents the layout (`ticker_cik_map.parquet`, `companyfacts/`,
-`pit_financials.parquet`, `dei_shares.parquet`, `pit_sic.parquet`, …).
+`pit_financials.parquet`, `dei_shares.parquet`, `pit_sic.parquet`,
+`dei_class_shares.parquet`, …).
 
 ---
 

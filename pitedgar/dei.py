@@ -40,8 +40,8 @@ OUTLIER_LOG10 = 1.5  # ~30x from the rolling neighbourhood median
 NEIGHBOURHOOD = 5  # facts on each side
 
 
-def _quality(vals: list[float]) -> list[str]:
-    """Per-fact quality flags for one issuer's chronological values."""
+def quality_flags(vals: list[float]) -> list[str]:
+    """Per-fact quality flags (module docstring) for one series of chronological values."""
     flags: list[str] = []
     logs = [math.log10(v) if v > 0 else None for v in vals]
     for i, v in enumerate(vals):
@@ -87,7 +87,7 @@ def extract_dei_shares(
         share_facts = facts.get("shares", [])
         share_facts = [f for f in share_facts if f.get("val") is not None and f.get("filed")]
         share_facts.sort(key=lambda f: (f["filed"], f.get("end") or ""))
-        flags = _quality([float(f["val"]) for f in share_facts])
+        flags = quality_flags([float(f["val"]) for f in share_facts])
         for f, q in zip(share_facts, flags, strict=True):
             rows.append(
                 {
@@ -117,4 +117,4 @@ def ticker_map_from_financials(pit_financials_path: str | Path) -> dict[str, str
     return cik_to_ticker(load_issuer_map(pit_financials_path))
 
 
-__all__ = ["extract_dei_shares", "ticker_map_from_financials"]
+__all__ = ["extract_dei_shares", "quality_flags", "ticker_map_from_financials"]
