@@ -1,6 +1,7 @@
-"""Step 1: resolve ticker → CIK via edgartools."""
+"""Step 1: the issuer map, resolved ticker → CIK via edgartools or read from a file."""
 
 import time
+from pathlib import Path
 from typing import Any
 
 import edgar
@@ -8,7 +9,7 @@ import pandas as pd
 from loguru import logger
 
 from pitedgar.config import PitEdgarConfig
-from pitedgar.store import ArtefactStore
+from pitedgar.store import ArtefactStore, normalize_issuer_map
 from pitedgar.util import normalize_cik, normalize_ticker
 
 # Exceptions we expect edgartools to raise for unresolvable tickers (delisted,
@@ -166,3 +167,25 @@ def build_cik_map(tickers: list[str], config: PitEdgarConfig, force: bool = Fals
     df = store.write_issuer_map(df)
     logger.info(f"CIK map saved: {store.issuer_map_path} ({len(df)} rows, {len(new_df)} new)")
     return df
+
+
+def read_issuer_file(path: str | Path) -> pd.DataFrame:
+    """Issuers from a CSV of ``ticker,cik`` rows (with that header), in the one shape.
+
+    No EDGAR lookup: the file says which CIK each label stands for, so a caller
+    that knows an issuer's CIK at the time it mattered (a recycled ticker, a
+    delisted name) states it instead of resolving the ticker to its holder today.
+    The ``ticker`` is the label the artefacts carry (``pit_financials.ticker``,
+    ``dei_shares.cticker``), canonicalised like a ticker. One CIK may carry
+    several labels (share classes); a label with two CIKs is ambiguous and
+    raises ``ValueError``. Other columns ride along.
+    """
+    raw = pd.read_csv(path, dtype=str, keep_default_na=False, na_values=[""])
+    if not {"ticker", "cik"} <= set(raw.columns):
+        raise ValueError(f"needs 'ticker' and 'cik' columns, found {list(raw.columns)}")
+    raw["ticker"] = raw["ticker"].map(normalize_ticker)
+    issuers = normalize_issuer_map(raw)
+    ambiguous = sorted(set(issuers.index[issuers.index.duplicated()]))
+    if ambiguous:
+        raise ValueError(f"{len(ambiguous)} label(s) with more than one CIK, e.g. {ambiguous[:5]}")
+    return issuers

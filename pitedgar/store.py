@@ -4,7 +4,7 @@ Every stage reads and writes its artefacts through :class:`ArtefactStore`, so
 the file names below appear nowhere else in the package::
 
     <data_dir>/
-        ticker_cik_map.parquet    issuer map                  pitedgar map    (build_cik_map)
+        ticker_cik_map.parquet    issuer map                  pitedgar map    (build_cik_map or read_issuer_file)
         companyfacts.zip          SEC bulk ZIP, plus its      pitedgar fetch  (download_bulk)
           .sha256, .meta.json     integrity sidecars
         companyfacts/             per-company JSON            pitedgar fetch  (download_bulk)

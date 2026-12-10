@@ -8,7 +8,7 @@ from pydantic import ValidationError
 
 from pitedgar.config import PitEdgarConfig
 from pitedgar.downloader import download_bulk
-from pitedgar.mapping import build_cik_map
+from pitedgar.mapping import build_cik_map, read_issuer_file
 from pitedgar.parser import parse_all
 from pitedgar.query import PitQuery
 from pitedgar.store import ArtefactMissingError, ArtefactStore, cik_to_ticker, load_issuer_map
@@ -49,17 +49,42 @@ def cli() -> None:
 @click.option(
     "--tickers",
     "tickers_file",
-    required=True,
+    default=None,
     type=click.Path(exists=True),
-    help="Path to a text file with one ticker per line.",
+    help="Text file with one ticker per line, each resolved on EDGAR to today's holder of the ticker.",
 )
-@click.option("--identity", required=True, help='SEC identity string, e.g. "Name name@email.com".')
+@click.option(
+    "--issuers",
+    "issuers_file",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False),
+    help="CSV with ticker,cik columns: taken as the issuer map, replacing it, with no EDGAR lookup.",
+)
+@click.option(
+    "--identity",
+    default=None,
+    help='SEC identity string, e.g. "Name name@email.com". Required with --tickers.',
+)
 @click.option("--data-dir", default="./data", show_default=True, help="Directory where outputs are saved.")
 @click.option(
-    "--force", is_flag=True, default=False, help="Re-resolve all tickers, ignoring the existing cache."
+    "--force",
+    is_flag=True,
+    default=False,
+    help="With --tickers: re-resolve all tickers, ignoring the existing cache.",
 )
-def cmd_map(tickers_file: str, identity: str, data_dir: str, force: bool) -> None:
-    """Resolve tickers to CIK numbers and save the mapping."""
+def cmd_map(
+    tickers_file: str | None, issuers_file: str | None, identity: str | None, data_dir: str, force: bool
+) -> None:
+    """Write the issuer map: tickers resolved on EDGAR (--tickers) or ticker,cik rows from a file (--issuers)."""
+    if issuers_file is not None and tickers_file is None:
+        _map_from_issuer_file(issuers_file, data_dir)
+    elif tickers_file is not None and issuers_file is None:
+        _map_from_tickers(tickers_file, identity, data_dir, force)
+    else:
+        raise click.UsageError("Give exactly one of --tickers or --issuers.")
+
+
+def _map_from_tickers(tickers_file: str, identity: str | None, data_dir: str, force: bool) -> None:
     try:
         raw = Path(tickers_file).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -67,9 +92,26 @@ def cmd_map(tickers_file: str, identity: str, data_dir: str, force: bool) -> Non
     tickers = [normalize_ticker(t) for t in raw.splitlines() if t.strip()]
     if not tickers:
         raise click.ClickException(f"Tickers file {tickers_file!r} is empty.")
+    if identity is None:
+        raise click.UsageError("--identity is required with --tickers: each ticker is looked up on EDGAR.")
     config = _build_config(identity, data_dir)
     cik_map = build_cik_map(tickers, config, force=force)
     click.echo(f"Mapped {len(cik_map)} tickers → {ArtefactStore.from_config(config).issuer_map_path}")
+
+
+def _map_from_issuer_file(issuers_file: str, data_dir: str) -> None:
+    try:
+        issuers = read_issuer_file(issuers_file)
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise click.ClickException(f"Cannot read issuers file {issuers_file!r}: {exc}") from exc
+    if issuers.empty:
+        raise click.ClickException(f"Issuers file {issuers_file!r} has no row with a usable CIK.")
+    store = ArtefactStore(data_dir)
+    stored = store.write_issuer_map(issuers)
+    click.echo(
+        f"Mapped {len(stored)} issuers ({stored['cik'].nunique()} CIKs) from {issuers_file} "
+        f"→ {store.issuer_map_path}"
+    )
 
 
 @cli.command("fetch")

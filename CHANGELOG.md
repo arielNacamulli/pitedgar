@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`pitedgar map --issuers FILE`** (#43): takes the issuer map from a CSV of
+  `ticker,cik` rows, replacing the stored one, with no EDGAR lookup (and no
+  `--identity`). For callers that know each issuer's CIK: `map --tickers`
+  resolves a ticker to its holder today, the wrong company for a recycled one.
+  The ticker is the label the artefacts carry; one CIK may have several labels,
+  a label with two CIKs is rejected. `pitedgar.mapping.read_issuer_file` reads
+  the file in the store's issuer-map shape. `--tickers` is unchanged, but
+  `--identity` is now required only with it.
 - **PIT SIC series** (#40): `pitedgar sic` builds `pit_sic.parquet` — for
   each CIK, the SIC in force as of any date with filed-date semantics —
   from the SEC Financial Statement Data Sets quarterly `sub.txt` files

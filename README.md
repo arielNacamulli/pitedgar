@@ -63,8 +63,11 @@ xs = q.cross_section("us-gaap:NetIncomeLoss", "2023-12-31")
 ## CLI
 
 ```bash
-# Resolve tickers (tickers.txt has one ticker per line)
+# Resolve tickers (tickers.txt has one ticker per line) to today's holder of each ticker
 pitedgar map --tickers tickers.txt --identity "Name name@email.com"
+
+# ...or take the issuer map from a CSV of ticker,cik rows, with no EDGAR lookup
+pitedgar map --issuers issuers.csv
 
 # Download bulk ZIP
 pitedgar fetch --identity "Name name@email.com"
@@ -75,6 +78,14 @@ pitedgar build
 # Query a single value
 pitedgar query --ticker AAPL --concept us-gaap:Revenues --as-of 2023-06-30
 ```
+
+`map --tickers` asks EDGAR who holds each ticker *today*, which is the wrong
+company for a recycled ticker (an old index member whose symbol was later
+reused). When you know each issuer's CIK, state it: `map --issuers` takes the
+file as the issuer map, replacing the stored one. The `ticker` column is the
+label the artefacts carry (`pit_financials.ticker`, `dei_shares.cticker`), so it
+can be any handle you use (a security id, say); one CIK may carry several
+labels, but a label with two CIKs is rejected.
 
 Everything lives under `--data-dir` (default `./data`); `pitedgar.store`
 documents the layout (`ticker_cik_map.parquet`, `companyfacts/`,

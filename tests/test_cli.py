@@ -12,6 +12,7 @@ import pytest
 from click.testing import CliRunner
 
 from pitedgar.cli import cli
+from pitedgar.store import ArtefactStore
 
 
 @pytest.fixture
@@ -334,6 +335,91 @@ def test_map_happy_path_with_stubbed_edgar(runner, tmp_path, mocker):
     assert result.exit_code == 0, result.output
     assert (tmp_path / "ticker_cik_map.parquet").exists()
     assert "1" in result.output  # "Mapped 1 tickers"
+
+
+# --- map from an issuer file -------------------------------------------------
+
+
+def _canonical_map(cik_by_ticker):
+    return pd.DataFrame(
+        {"cik": list(cik_by_ticker.values())}, index=pd.Index(list(cik_by_ticker), name="ticker")
+    )
+
+
+def test_map_from_an_issuer_file_writes_the_map_without_edgar(runner, tmp_path, mocker):
+    import pitedgar.mapping as mapping_mod
+
+    company = mocker.patch.object(mapping_mod.edgar, "Company")
+    issuers = tmp_path / "issuers.csv"
+    # one CIK under two labels (two share classes), CIKs padded or not
+    issuers.write_text("ticker,cik\nGOOGL,1652044\nGOOG,0001652044\nBRK-B,1067983\n")
+
+    result = runner.invoke(cli, ["map", "--issuers", str(issuers), "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 0, result.output
+    company.assert_not_called()
+    stored = ArtefactStore(tmp_path).read_issuer_map()
+    assert stored["cik"].to_dict() == {
+        "GOOGL": "0001652044",
+        "GOOG": "0001652044",
+        "BRK-B": "0001067983",
+    }
+    assert "3 issuers" in result.output
+
+
+def test_map_from_an_issuer_file_rejects_a_label_with_two_ciks(runner, tmp_path):
+    issuers = tmp_path / "issuers.csv"
+    issuers.write_text("ticker,cik\nGM,1467858\ngm,40730\nF,37996\n")
+
+    result = runner.invoke(cli, ["map", "--issuers", str(issuers), "--data-dir", str(tmp_path)])
+
+    assert result.exit_code != 0
+    assert "GM" in result.output
+    assert not (tmp_path / "ticker_cik_map.parquet").exists()
+
+
+def test_map_from_an_issuer_file_replaces_the_map_and_labels_the_artefacts(runner, tmp_path):
+    ArtefactStore(tmp_path).write_issuer_map(_canonical_map({"AAPL": "0000320193"}))
+    facts = {"facts": {**_revenue_facts(2.0e9)["facts"], **_dei_facts(7.0)["facts"]}}
+    _seed_companyfacts(tmp_path, {"0000789019": facts})
+    issuers = tmp_path / "issuers.csv"
+    issuers.write_text("ticker,cik\nMSFT,789019\n")
+    common = ["--data-dir", str(tmp_path)]
+
+    assert runner.invoke(cli, ["map", "--issuers", str(issuers), *common]).exit_code == 0
+    assert runner.invoke(cli, ["build", "-j", "1", *common]).exit_code == 0
+    assert runner.invoke(cli, ["dei", *common]).exit_code == 0
+
+    assert ArtefactStore(tmp_path).read_issuer_map().index.tolist() == ["MSFT"]
+    assert pd.read_parquet(tmp_path / "pit_financials.parquet")["ticker"].unique().tolist() == ["MSFT"]
+    assert pd.read_parquet(tmp_path / "dei_shares.parquet")["cticker"].tolist() == ["MSFT"]
+
+
+def test_map_from_an_issuer_file_without_a_usable_cik_writes_nothing(runner, tmp_path):
+    issuers = tmp_path / "issuers.csv"
+    issuers.write_text("ticker,cik\nAAN,\n")
+
+    result = runner.invoke(cli, ["map", "--issuers", str(issuers), "--data-dir", str(tmp_path)])
+
+    assert result.exit_code != 0
+    assert "usable CIK" in result.output
+    assert not (tmp_path / "ticker_cik_map.parquet").exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [[], ["--tickers", "T", "--issuers", "I"], ["--tickers", "T"]],
+    ids=["neither", "both", "tickers-without-identity"],
+)
+def test_map_usage_errors(runner, tmp_path, args):
+    (tmp_path / "T").write_text("AAPL\n")
+    (tmp_path / "I").write_text("ticker,cik\nAAPL,320193\n")
+    args = [str(tmp_path / a) if a in ("T", "I") else a for a in args]
+
+    result = runner.invoke(cli, ["map", *args, "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 2, result.output
+    assert not (tmp_path / "ticker_cik_map.parquet").exists()
 
 
 def test_build_happy_path_with_stubbed_facts(runner, tmp_path):
