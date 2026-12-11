@@ -1,12 +1,15 @@
 """Step 3: parse local JSON facts into a point-in-time parquet master."""
 
+import ctypes
 import json
 import os
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 from loguru import logger
 from tqdm import tqdm
 
@@ -26,6 +29,10 @@ _SHARE_CONCEPTS = {
     "EarningsPerShareDiluted",
     "CommonStockSharesOutstanding",
 }
+
+
+# Rows per row group in pit_financials.parquet: pyarrow's default.
+_ROW_GROUP = 1024 * 1024
 
 
 # parse_company's output columns, in order.
@@ -352,6 +359,19 @@ def parse_all(
     n_workers: int | None = None,
     strict: bool = False,
 ) -> pd.DataFrame:
+    """:func:`build_financials`, then the stored master as a DataFrame (empty if nothing parsed)."""
+    build_financials(config, cik_map, force=force, n_workers=n_workers, strict=strict)
+    store = ArtefactStore.from_config(config)
+    return store.read_financials() if store.financials_path.exists() else pd.DataFrame()
+
+
+def build_financials(
+    config: PitEdgarConfig,
+    cik_map: pd.DataFrame,
+    force: bool = False,
+    n_workers: int | None = None,
+    strict: bool = False,
+) -> int:
     """Parse all companies in cik_map into a single PIT master parquet.
 
     cik_map: the issuer map — ticker as index (as ``build_cik_map`` returns it) or
@@ -365,15 +385,20 @@ def parse_all(
     strict: when False (default), worker exceptions are logged and skipped so
     successful workers' results are preserved. When True, raises RuntimeError
     after all workers complete if any failed.
+
+    Returns the number of rows in the stored master. The master is never held as one frame: it is
+    built issuer by issuer in Arrow, strings dictionary-encoded, and written in row groups, so a
+    full build stays well under 2.5 GB (#48).
     """
     config.ensure_dirs()
     store = ArtefactStore.from_config(config)
     issuers = normalize_issuer_map(cik_map)
+    _return_freed_memory_to_os()
 
     if not force:
         cached = store.current_financials(issuers, config)
         if cached is not None:
-            return cached
+            return len(cached)
 
     if n_workers is None:
         n_workers = os.cpu_count() or 1
@@ -382,7 +407,9 @@ def parse_all(
 
     effective_lossy_map: dict[str, str] = LOSSY_CONCEPT_ALIASES if config.lossy_aliases_enabled else {}
 
-    all_frames: list[pd.DataFrame] = []
+    # One Arrow table per issuer, converted as it arrives: a pandas master of 13M rows plus the
+    # frames it was concatenated from does not fit in 2.5 GB (#48).
+    all_tables: list[pa.Table] = []
     errors: list[tuple[str, BaseException]] = []
 
     if n_workers == 1:
@@ -406,7 +433,7 @@ def parse_all(
             if df.empty:
                 continue
             df.insert(0, "ticker", str(ticker))
-            all_frames.append(df)
+            all_tables.append(_issuer_table(df))
     else:
         tasks = [
             (
@@ -423,10 +450,12 @@ def parse_all(
             for ticker, row in issuers.iterrows()
         ]
         with ProcessPoolExecutor(max_workers=n_workers) as pool:
-            futures = [pool.submit(_parse_one_for_pool, task) for task in tasks]
+            pending = {pool.submit(_parse_one_for_pool, task) for task in tasks}
+            del tasks
             for future in tqdm(
-                as_completed(futures), total=len(futures), desc=f"Parsing ({n_workers} workers)"
+                as_completed(pending), total=len(pending), desc=f"Parsing ({n_workers} workers)"
             ):
+                pending.discard(future)
                 try:
                     ticker, df = future.result()
                 except BaseException as exc:
@@ -436,18 +465,77 @@ def parse_all(
                 if df.empty:
                     continue
                 df.insert(0, "ticker", ticker)
-                all_frames.append(df)
+                all_tables.append(_issuer_table(df))
 
     if errors:
         if strict:
             raise RuntimeError(f"{len(errors)} workers failed; first: {errors[0][1]!r}") from errors[0][1]
         logger.warning(f"{len(errors)} workers failed (strict=False); continuing with partial results.")
 
-    if not all_frames:
+    if not all_tables:
         logger.warning("No data parsed — check facts_dir and CIK map.")
-        return pd.DataFrame()
+        return 0
 
-    master = pd.concat(all_frames, ignore_index=True)
-    store.write_financials(master, issuers, config)
-    logger.info(f"Master parquet saved: {store.financials_path} ({len(master):,} rows)")
-    return master
+    encoded = pa.unify_schemas([t.schema for t in all_tables], promote_options="permissive")
+    plain = pa.schema([_decoded(f) for f in encoded], metadata=encoded.metadata)
+    n_rows = sum(t.num_rows for t in all_tables)
+    store.write_financials_batches(plain, _plain_row_groups(all_tables, encoded, plain), issuers, config)
+    logger.info(f"Master parquet saved: {store.financials_path} ({n_rows:,} rows)")
+    return n_rows
+
+
+def _return_freed_memory_to_os() -> None:
+    """Make freed memory go back to the OS: 1,570 issuers' frames come and go, and without this the
+    allocators keep the lot (a full build measured over 3.5 GB; with it, 1.4 GB). Best effort."""
+    pa.set_memory_pool(pa.system_memory_pool())
+    try:
+        libc = ctypes.CDLL(None)
+        libc.mallopt(-3, 65536)  # M_MMAP_THRESHOLD: big blocks are mmapped, so free() unmaps them
+        libc.mallopt(-1, 16 * 1024 * 1024)  # M_TRIM_THRESHOLD
+    except (OSError, AttributeError):  # not glibc
+        pass
+
+
+def _encoded(field: pa.Field) -> pa.Field:
+    """``field``, its strings dictionary-encoded: a column of 1,500 issuers repeats few values."""
+    if pa.types.is_string(field.type) or pa.types.is_large_string(field.type):
+        return field.with_type(pa.dictionary(pa.int32(), field.type))
+    return field
+
+
+def _decoded(field: pa.Field) -> pa.Field:
+    """The inverse of :func:`_encoded`."""
+    if pa.types.is_dictionary(field.type):
+        return field.with_type(field.type.value_type)
+    return field
+
+
+def _issuer_table(df: pd.DataFrame) -> pa.Table:
+    """One issuer's rows as an Arrow table with every string column dictionary-encoded."""
+    table = pa.Table.from_pandas(df, preserve_index=False)
+    for i, field in enumerate(table.schema):
+        if _encoded(field) is not field:
+            table = table.set_column(i, _encoded(field), table.column(i).dictionary_encode())
+    return table
+
+
+def _plain_row_groups(tables: list[pa.Table], encoded: pa.Schema, plain: pa.Schema) -> Iterator[pa.Table]:
+    """The issuers' tables, in order, as plain-string tables of at most :data:`_ROW_GROUP` rows.
+
+    Consumes ``tables``: each is dropped once its rows are out.
+    """
+    pending: list[pa.Table] = []
+    n_pending = 0
+    while tables or pending:
+        while tables and n_pending < _ROW_GROUP:
+            table = tables.pop(0)
+            pending.append(table.cast(encoded))
+            n_pending += table.num_rows
+        merged = pa.concat_tables(pending)
+        pending = []
+        group, rest = merged.slice(0, _ROW_GROUP), merged.slice(_ROW_GROUP)
+        yield group.cast(plain)
+        if rest.num_rows:
+            pending, n_pending = [rest], rest.num_rows
+        else:
+            n_pending = 0

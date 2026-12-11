@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from pitedgar.config import PitEdgarConfig
 from pitedgar.downloader import download_bulk
 from pitedgar.mapping import build_cik_map, read_issuer_file
-from pitedgar.parser import parse_all
+from pitedgar.parser import build_financials
 from pitedgar.query import PitQuery
 from pitedgar.store import ArtefactMissingError, ArtefactStore, cik_to_ticker, load_issuer_map
 from pitedgar.util import normalize_ticker
@@ -150,8 +150,8 @@ def cmd_build(identity: str | None, data_dir: str, force: bool, workers: int | N
     """Parse all local JSON facts into the master PIT parquet."""
     config = _build_config(identity or _OFFLINE_IDENTITY, data_dir)
     cik_map = ArtefactStore.from_config(config).read_issuer_map()
-    master = parse_all(config, cik_map, force=force, n_workers=workers)
-    click.echo(f"Built master parquet: {len(master):,} rows")
+    n_rows = build_financials(config, cik_map, force=force, n_workers=workers)
+    click.echo(f"Built master parquet: {n_rows:,} rows")
 
 
 @cli.command("dei")

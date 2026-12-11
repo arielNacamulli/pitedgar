@@ -39,6 +39,7 @@ written by hand) is reused as before, with a warning.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
@@ -141,14 +142,14 @@ PARSER_VERSION = 2
 
 
 def _write_parquet_atomic(
-    df: pd.DataFrame, dest: Path, *, index: bool | None, provenance: dict[str, Any] | None = None
+    df: pd.DataFrame | pa.Table, dest: Path, *, index: bool | None, provenance: dict[str, Any] | None = None
 ) -> None:
     """Write via a ``.tmp`` sidecar and an atomic rename: a crash never leaves a truncated file.
 
     ``provenance`` goes into the parquet footer, so it can never drift from the data it describes.
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
-    table = pa.Table.from_pandas(df, preserve_index=index)
+    table = df if isinstance(df, pa.Table) else pa.Table.from_pandas(df, preserve_index=index)
     if provenance is not None:
         metadata = {**(table.schema.metadata or {}), _PROVENANCE_KEY: json.dumps(provenance).encode()}
         table = table.replace_schema_metadata(metadata)
@@ -331,13 +332,36 @@ class ArtefactStore:
         logger.info(f"{self.financials_path} is current, skipping parse (use force=True to override).")
         return self.read_financials()
 
-    def write_financials(self, master: pd.DataFrame, issuers: pd.DataFrame, config: PitEdgarConfig) -> None:
-        """Store the PIT master together with what it was derived from."""
+    def write_financials(
+        self, master: pd.DataFrame | pa.Table, issuers: pd.DataFrame, config: PitEdgarConfig
+    ) -> None:
+        """Store the PIT master (a frame, or an Arrow table that spares a copy) with what it was derived from."""
         provenance = {
             "pitedgar_version": _pitedgar_version(),
             "derived_from": self._financials_inputs(issuers, config),
         }
         _write_parquet_atomic(master, self.financials_path, index=False, provenance=provenance)
+
+    def write_financials_batches(
+        self, schema: pa.Schema, batches: Iterable[pa.Table], issuers: pd.DataFrame, config: PitEdgarConfig
+    ) -> None:
+        """:meth:`write_financials`, from tables written one row group at a time (the master is never whole)."""
+        provenance = {
+            "pitedgar_version": _pitedgar_version(),
+            "derived_from": self._financials_inputs(issuers, config),
+        }
+        metadata = {**(schema.metadata or {}), _PROVENANCE_KEY: json.dumps(provenance).encode()}
+        dest = self.financials_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(dest.suffix + ".tmp")
+        try:
+            with pq.ParquetWriter(tmp, schema.with_metadata(metadata)) as writer:
+                for batch in batches:
+                    writer.write_table(batch)
+            tmp.replace(dest)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
 
     # dei_shares, pit_sic and dei_class_shares ---------------------------------
 

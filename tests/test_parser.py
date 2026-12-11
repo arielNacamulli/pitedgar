@@ -5,7 +5,7 @@ import json
 import pandas as pd
 import pytest
 
-from pitedgar.config import DEFAULT_CONCEPTS, PitEdgarConfig
+from pitedgar.config import CONCEPT_ALIASES, DEFAULT_CONCEPTS, LOSSY_CONCEPT_ALIASES, PitEdgarConfig
 from pitedgar.parser import parse_all, parse_company
 
 SAMPLE_FACTS = {
@@ -1909,3 +1909,31 @@ def test_parse_all_worker_error_strict_raises(tmp_path, n_workers):
         pytest.raises(RuntimeError, match="1 workers failed"),
     ):
         parse_all(config, cik_map, strict=True, n_workers=n_workers)
+
+
+def test_parse_all_matches_concatenating_the_issuers_whatever_their_alias_columns(tmp_path):
+    """The master is built per issuer in Arrow (#48): a column all-None for one issuer and set for
+    another still ends as pd.concat of the per-issuer frames would have it."""
+    facts_dir = tmp_path / "companyfacts"
+    facts_dir.mkdir()
+    cik_map = _write_multi_company_facts(facts_dir)
+    cfg = PitEdgarConfig(edgar_identity="Test test@example.com", data_dir=tmp_path, facts_dir=facts_dir)
+
+    master = parse_all(cfg, cik_map, n_workers=1)
+
+    frames = []
+    for ticker, row in cik_map.iterrows():
+        frame = parse_company(
+            cik_padded=str(row["cik"]),
+            concepts=cfg.concepts,
+            facts_dir=facts_dir,
+            forms=cfg.forms,
+            scale_correction=cfg.scale_correction,
+            scale_correction_threshold=cfg.scale_correction_threshold,
+            alias_map=CONCEPT_ALIASES,
+            lossy_alias_map=LOSSY_CONCEPT_ALIASES if cfg.lossy_aliases_enabled else {},
+        )
+        frame.insert(0, "ticker", str(ticker))
+        frames.append(frame)
+    expected = pd.concat(frames, ignore_index=True)
+    pd.testing.assert_frame_equal(master, expected, check_dtype=False)

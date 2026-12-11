@@ -214,14 +214,14 @@ def test_build_is_atomic_under_simulated_crash(pipeline_dirs, mocker):
     # sidecar — mirror a real disk-full / SIGTERM failure.
     import pyarrow.parquet as pq
 
-    real_write_table = pq.write_table
+    real_write_table = pq.ParquetWriter.write_table
 
-    def exploding_write_table(table, where, *args, **kwargs):
+    def exploding_write_table(self, table, *args, **kwargs):
         # Actually write, then blow up — ensures the temp file exists first.
-        real_write_table(table, where, *args, **kwargs)
+        real_write_table(self, table, *args, **kwargs)
         raise OSError("simulated disk-full")
 
-    mocker.patch.object(pq, "write_table", exploding_write_table)
+    mocker.patch.object(pq.ParquetWriter, "write_table", exploding_write_table)
 
     with pytest.raises(OSError, match="simulated disk-full"):
         parse_all(config, cik_map, force=True)
