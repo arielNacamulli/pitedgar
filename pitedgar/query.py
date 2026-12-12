@@ -437,7 +437,10 @@ def _ttm_events(
     """Compute TTM step-function events for one ticker from sorted 10-Q rows.
 
     Uses a running-state dict: each filing date updates the current value for
-    that period end, then emits one TTM row per unique filing date.
+    that period end, then emits a TTM row if the TTM differs from the last one
+    emitted, in value or in the quarters it covers (#47). A filing that only
+    restates a quarter outside the window gives no row, so ``filed`` stays the
+    date the TTM was first known instead of looking fresher than it is.
     Complexity: O(n log n) — dominated by the top-4 sort, not a DataFrame scan.
 
     Args:
@@ -469,15 +472,15 @@ def _ttm_events(
             continue
         if max_span_days is not None and not _consecutive_quarters(top, max_span_days):
             continue
-        rows.append(
-            {
-                "filed": current_filed,
-                "ttm_val": sum(state[k] for k in top),
-                "n_periods": n,
-                "ttm_end_min": top[-1],
-                "ttm_end_max": top[0],
-            }
-        )
+        event = {
+            "ttm_val": sum(state[k] for k in top),
+            "n_periods": n,
+            "ttm_end_min": top[-1],
+            "ttm_end_max": top[0],
+        }
+        if rows and all(rows[-1][k] == v for k, v in event.items()):
+            continue
+        rows.append({"filed": current_filed, **event})
 
     empty_cols = ["filed", "ttm_val", "n_periods", "ttm_end_min", "ttm_end_max"]
     return pd.DataFrame(rows) if rows else pd.DataFrame(columns=empty_cols)
@@ -736,8 +739,10 @@ class PitQuery:
         """Point-in-time trailing-twelve-month series from quarterly filings.
 
         For each 10-Q filing date, sums the 4 most recently available discrete
-        quarters as of that date (no look-ahead bias). Rows with fewer than
-        min_periods available quarters are dropped, and so are rows whose quarters
+        quarters as of that date (no look-ahead bias). A filing date gives a row
+        only when the TTM changes, in value or in the quarters it covers (#47): a
+        filing restating a quarter outside the window does not re-date the TTM.
+        Rows with fewer than min_periods available quarters are dropped, and so are rows whose quarters
         are not consecutive (#46): a fiscal year whose Q4 is neither tagged nor
         derivable gives no TTM until four consecutive quarters are known again.
 
@@ -811,7 +816,8 @@ class PitQuery:
         enforcing strict point-in-time correctness (no look-ahead bias). Where those
         four are not consecutive quarters (#46), that filing gives no TTM and the
         date keeps the ticker's previous TTM, older ``filed`` and larger ``age_days``
-        included, or NaN if it has none.
+        included, or NaN if it has none. So does a filing that leaves the TTM
+        unchanged (#47), such as one restating only a quarter outside the window.
 
         For balance sheet concepts (Assets, Liabilities, Equity, Cash, Debt) use
         cross_section() instead — those are point-in-time snapshots, not period sums.

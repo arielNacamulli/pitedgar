@@ -85,6 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use `pit_sic.parquet` for industry as of a date. The column is unchanged.
 
 ### Fixed
+- **A TTM is re-dated only when it changes** (#47). `ttm()` and
+  `ttm_cross_section()` emitted a TTM at every filing date, so a filing that
+  only restates an old quarter, outside the four-quarter window, re-emitted
+  the unchanged TTM with a newer `filed`, and it looked fresher than it is to
+  a consumer carrying values forward by `filed`. A filing date now gives a TTM
+  only when its value or the quarters it covers change; `ttm_cross_section`
+  keeps the earlier `filed` and `age_days` in between.
 - **A 16-week quarter is a quarter** (#47). Issuers on a 52-week calendar of
   4-week periods report one 16-week quarter a year (the Q1 of AAP, ACI, KR,
   JACK; the Q4 of COST): 111 days from start to end, over the 105-day quarterly

@@ -2861,3 +2861,31 @@ def test_ttm_still_needs_consecutive_quarters_with_16_week_quarters(tmp_path):
     rows = [r for r in AAP_ROWS if r[1] != "2022-07-16"]
     ttm = PitQuery(_flow_parquet(tmp_path, "AAP", NET_INCOME, rows)).ttm("AAP", NET_INCOME)
     assert ttm["filed"].tolist() == [pd.Timestamp("2022-02-15"), pd.Timestamp("2022-05-24")]
+
+
+# ---------------------------------------------------------------------------
+# A TTM event only when the TTM changes (#47)
+# ---------------------------------------------------------------------------
+
+
+def test_ttm_restating_a_quarter_outside_the_window_gives_no_event(tmp_path):
+    """The 10-Q/A of 2023-06-01 restates Q1 2022, outside Q2 2022-Q1 2023: the TTM is
+    unchanged and keeps its 2023-05-01 date. The one of 2023-07-01 restates Q3 2022, inside."""
+    rows = [
+        ("2022-01-01", "2022-03-31", "2022-05-01", 100.0, "10-Q"),
+        ("2022-04-01", "2022-06-30", "2022-08-01", 110.0, "10-Q"),
+        ("2022-07-01", "2022-09-30", "2022-11-01", 120.0, "10-Q"),
+        ("2022-10-01", "2022-12-31", "2023-02-15", 130.0, "10-K"),
+        ("2023-01-01", "2023-03-31", "2023-05-01", 140.0, "10-Q"),
+        ("2022-01-01", "2022-03-31", "2023-06-01", 90.0, "10-Q/A"),
+        ("2022-07-01", "2022-09-30", "2023-07-01", 125.0, "10-Q/A"),
+    ]
+    q = PitQuery(_flow_parquet(tmp_path, "X", CONCEPT, rows))
+    ttm = q.ttm("X", CONCEPT)
+    assert list(zip(ttm["filed"], ttm["ttm_val"], strict=True)) == [
+        (pd.Timestamp("2023-02-15"), 460.0),
+        (pd.Timestamp("2023-05-01"), 500.0),
+        (pd.Timestamp("2023-07-01"), 505.0),
+    ]
+    xs = q.ttm_cross_section(CONCEPT, "2023-06-15")
+    assert xs[["ttm_val", "filed", "age_days"]].values.tolist() == [[500.0, pd.Timestamp("2023-05-01"), 45]]
