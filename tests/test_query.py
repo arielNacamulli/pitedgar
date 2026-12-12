@@ -2065,6 +2065,44 @@ def test_derive_q4_rejects_absurd_value(tmp_path):
     assert _derive_q4_rows(df_q, df_k.assign(val=100.0))["val"].tolist() == [-300.0]
 
 
+def test_derive_q4_absurd_value_warning_renders_its_values():
+    """The skip warning shows fy_end and the values, not literal printf placeholders (#41).
+
+    loguru formats with ``{}``; ``%s``/``%g`` placeholders were printed as-is
+    and the arguments dropped.
+    """
+    from loguru import logger
+
+    from pitedgar.query import _derive_q4_rows
+
+    df_q = pd.DataFrame(
+        {
+            "end": pd.to_datetime(["2023-03-31", "2023-06-30", "2023-09-30"]),
+            "filed": pd.to_datetime(["2023-04-28", "2023-07-28", "2023-10-28"]),
+            "val": [100.0, 150.0, 150.0],
+        }
+    )
+    df_k = pd.DataFrame(
+        {
+            "end": pd.to_datetime(["2023-12-31"]),
+            "filed": pd.to_datetime(["2024-02-01"]),
+            "val": [0.4],
+            "start": pd.to_datetime(["2023-01-01"]),
+        }
+    )
+    messages: list[str] = []
+    sink = logger.add(lambda m: messages.append(m.record["message"]), level="WARNING")
+    try:
+        assert _derive_q4_rows(df_q, df_k).empty  # still skipped: logging only
+    finally:
+        logger.remove(sink)
+    assert len(messages) == 1
+    text = messages[0]
+    assert "%" not in text
+    assert "fy_end=2023-12-31" in text
+    assert "-399.6" in text and "annual=0.4" in text and "Q1-Q3=150" in text
+
+
 # ---------------------------------------------------------------------------
 # Issue #30 — _derive_q4_rows structural validation and sanity checks
 # ---------------------------------------------------------------------------
