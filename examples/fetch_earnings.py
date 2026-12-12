@@ -84,7 +84,9 @@ def main() -> None:
             print(f"  {'end':<12} {'filed':<12} {'TTM':>20}")
             print(f"  {'─' * 46}")
             for _, r in ttm.sort_values("filed", ascending=False).head(6).iterrows():
-                print(f"  {r['ttm_end_max'].date()!s:<12} {r['filed'].date()!s:<12} {r['ttm_val'] / 1e9:>18.3f} B$")
+                print(
+                    f"  {r['ttm_end_max'].date()!s:<12} {r['filed'].date()!s:<12} {r['ttm_val'] / 1e9:>18.3f} B$"
+                )
 
 
 if __name__ == "__main__":
