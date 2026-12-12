@@ -681,7 +681,7 @@ class PitQuery:
                         provided, restricts to filings with filed <= as_of
                         before deduplicating. Default ``None`` keeps all
                         filings (non-PIT — see warning above).
-            freq:       "Q" → quarterly periods (60-105 days),
+            freq:       "Q" → quarterly periods (60-112 days, `periods.Q_MIN`-`Q_MAX`),
                         "A" → annual filings (10-K/A/20-F with 340-380 day duration),
                         anything else → all.
 
@@ -750,7 +750,7 @@ class PitQuery:
             max_ttm_span_days:   the guard on non-contiguous quarters (fiscal-year
                                  changes, mergers, delistings, a missing Q4). The top-4
                                  quarter ends must be consecutive, adjacent ends
-                                 ``Q_MIN``–``Q_MAX`` days apart (so at most 315 days
+                                 ``Q_MIN``–``Q_MAX`` days apart (so at most 336 days
                                  first to last), and span at most this many days;
                                  other rows are silently dropped. Default 400. Pass
                                  ``None`` to disable the guard and sum the latest four
@@ -765,7 +765,7 @@ class PitQuery:
         sub_all = self.data.loc[base_mask]
         sub_k = sub_all.loc[is_annual(sub_all["duration_days"], sub_all["form"])]
 
-        # Union explicit 3-month rows (duration_days 60–105, regardless of form —
+        # Union explicit quarterly rows (duration_days 60–112, regardless of form —
         # some companies like JNJ report quarterly breakdowns inside 10-K filings)
         # with synthesized 3-month rows from consecutive YTD pairs (AAPL post-2021
         # pattern: Q2/Q3 tagged only as YTD, no discrete 3-month disclosure).

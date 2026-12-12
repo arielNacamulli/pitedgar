@@ -2813,3 +2813,51 @@ def test_derived_q4_below_zero_only_for_a_concept_that_can_be_negative(tmp_path,
     ]
     ttm = PitQuery(_flow_parquet(tmp_path, "X", concept, rows)).ttm("X", concept)
     assert ttm["ttm_val"].tolist() == ([2_552_572.0] if kept else [])
+
+
+# ---------------------------------------------------------------------------
+# 16-week quarters (#47)
+# ---------------------------------------------------------------------------
+
+# AAP NetIncomeLoss FY2021-FY2022 ($k), as first filed. A 52-week year of 4-week periods:
+# a 16-week Q1 (end − start 111 days), then three 12-week quarters (83). The 10-Qs tag the
+# quarter and the year to date; the 10-K the year.
+AAP_ROWS = [
+    ("2021-01-03", "2021-04-24", "2021-06-02", 185_930.0, "10-Q"),
+    ("2021-04-25", "2021-07-17", "2021-08-24", 178_696.0, "10-Q"),
+    ("2021-01-03", "2021-07-17", "2021-08-24", 364_626.0, "10-Q"),
+    ("2021-07-18", "2021-10-09", "2021-11-16", 169_813.0, "10-Q"),
+    ("2021-01-03", "2021-10-09", "2021-11-16", 534_439.0, "10-Q"),
+    ("2021-01-03", "2022-01-01", "2022-02-15", 616_108.0, "10-K"),
+    ("2022-01-02", "2022-04-23", "2022-05-24", 139_791.0, "10-Q"),
+    ("2022-04-24", "2022-07-16", "2022-08-24", 144_402.0, "10-Q"),
+    ("2022-01-02", "2022-07-16", "2022-08-24", 284_193.0, "10-Q"),
+    ("2022-07-17", "2022-10-08", "2022-11-16", 110_982.0, "10-Q"),
+    ("2022-01-02", "2022-10-08", "2022-11-16", 395_176.0, "10-Q"),
+    ("2022-01-02", "2022-12-31", "2023-02-28", 501_872.0, "10-K"),
+]
+
+
+def test_ttm_sums_a_16_week_quarter(tmp_path):
+    """The 16-week Q1 is a quarter: every TTM holds one, so without it AAP had none.
+
+    FY2021's Q4 is 616,108 − 534,439 (the 40-week year to date) = 81,669; Q1 2022 ends
+    112 days after it. FY2022's is 501,872 − 395,176 = 106,696, the filer's rounding
+    leaving the TTM at 501,871.
+    """
+    ttm = PitQuery(_flow_parquet(tmp_path, "AAP", NET_INCOME, AAP_ROWS)).ttm("AAP", NET_INCOME)
+    assert list(zip(ttm["filed"], ttm["ttm_val"], ttm["ttm_end_min"], ttm["ttm_end_max"], strict=True)) == [
+        (pd.Timestamp("2022-02-15"), 616_108.0, pd.Timestamp("2021-04-24"), pd.Timestamp("2022-01-01")),
+        (pd.Timestamp("2022-05-24"), 569_969.0, pd.Timestamp("2021-07-17"), pd.Timestamp("2022-04-23")),
+        (pd.Timestamp("2022-08-24"), 535_675.0, pd.Timestamp("2021-10-09"), pd.Timestamp("2022-07-16")),
+        (pd.Timestamp("2022-11-16"), 476_844.0, pd.Timestamp("2022-01-01"), pd.Timestamp("2022-10-08")),
+        (pd.Timestamp("2023-02-28"), 501_871.0, pd.Timestamp("2022-04-23"), pd.Timestamp("2022-12-31")),
+    ]
+
+
+def test_ttm_still_needs_consecutive_quarters_with_16_week_quarters(tmp_path):
+    """Without Q2 2022, Q1 to Q3 2022 is a 168-day gap: no TTM until four consecutive
+    quarters are known again (FY2022's Q4 is not derivable either)."""
+    rows = [r for r in AAP_ROWS if r[1] != "2022-07-16"]
+    ttm = PitQuery(_flow_parquet(tmp_path, "AAP", NET_INCOME, rows)).ttm("AAP", NET_INCOME)
+    assert ttm["filed"].tolist() == [pd.Timestamp("2022-02-15"), pd.Timestamp("2022-05-24")]

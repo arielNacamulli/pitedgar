@@ -5,8 +5,19 @@ quarterly from annual periods. Both the parser (its dedup keys facts by
 period kind) and the query layer (Q4 derivation, TTM, snapshots) classify
 periods using these bounds.
 
-Quarterly: 60-105 days covers standard 3-month periods including
-fiscal-calendar quirks (e.g. JNJ Q4 spans Oct-Jan = ~97 days).
+Quarterly: 60-112 days covers standard 3-month periods including
+fiscal-calendar quirks (e.g. JNJ Q4 spans Oct-Jan = ~97 days), and the 16-week
+quarter of a 52-week calendar of 4-week periods (#47: the Q1 of AAP, ACI, KR,
+JACK; the Q4 of COST). A 16-week quarter is 112 days: ``end - start`` is 111, and
+its end lies 112 days after the previous quarter's. The bound is 112, not 111,
+because the query layer applies it to that gap too (``query._consecutive_quarters``);
+a missing quarter still fails it, since two quarters together are at least
+2 x 12 weeks = 168 days. The bound stops short of the 17-week quarter of a 53-week
+year (118 days, almost always a 10-K's Q4; such a year still loses the TTMs whose
+four quarters include it): 113-121 days is mostly stub periods around a merger or
+an emergence from bankruptcy (CBB, CIVI, ESV, FTR), which would count as quarters.
+Durations 106-112 are, apart from the 16-week quarters, a handful of stubs (DO's
+predecessor period to 2021-04-23, 112 days), now quarterly too.
 Annual: 340-380 days covers 12-month fiscal years including 52/53-week
 calendars.
 """
@@ -14,7 +25,7 @@ calendars.
 import numpy as np
 import pandas as pd
 
-Q_MIN, Q_MAX = 60, 105
+Q_MIN, Q_MAX = 60, 112
 A_MIN, A_MAX = 340, 380
 
 # Form sets used both here and by the query layer for form-based filtering.

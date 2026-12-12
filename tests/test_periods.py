@@ -2,7 +2,7 @@
 
 import pandas as pd
 
-from pitedgar.periods import A_MAX, A_MIN, Q_MAX, Q_MIN, is_annual, is_quarterly
+from pitedgar.periods import A_MAX, A_MIN, Q_MAX, Q_MIN, is_annual, is_quarterly, period_kind
 
 
 def test_is_quarterly_inclusive_bounds():
@@ -46,3 +46,19 @@ def test_jnj_q4_at_upper_quarterly_bound():
     """Regression: JNJ Q4 spans ~97-105 days. Must classify as quarterly."""
     s = pd.Series([97, 101, 105])
     assert is_quarterly(s).all()
+
+
+def test_a_16_week_quarter_is_quarterly():
+    """A 16-week quarter (#47: AAP, ACI, KR) is 112 days, end − start 111."""
+    assert is_quarterly(pd.Series([111, 112])).all()
+
+
+def test_the_parser_keys_a_16_week_quarter_as_a_quarter():
+    """AAP's 10-Qs: the 16-week Q1, a 12-week Q2 and its 28-week year to date; then the year."""
+    kinds = period_kind(pd.Series([-1, 111, 83, 195, 363])).tolist()
+    assert kinds == ["instant", "quarterly", "quarterly", "other", "annual"]
+
+
+def test_17_week_quarters_and_four_month_stubs_are_not_quarterly():
+    """118: a 53-week year's 17-week Q4; 114-121: stubs around a merger or an emergence."""
+    assert not is_quarterly(pd.Series([113, 114, 117, 118, 119, 121])).any()

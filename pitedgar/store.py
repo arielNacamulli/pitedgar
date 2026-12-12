@@ -138,7 +138,9 @@ _PROVENANCE_KEY = b"pitedgar.provenance"
 #   2: the period kind is part of every dedup key: a 10-K's fiscal year and its Q4,
 #      ending the same day, are both kept, and an aliased concept keeps a 10-Q's
 #      discrete quarter over its year-to-date figure (#44).
-PARSER_VERSION = 2
+#   3: a period of 106-112 days is a quarter, so a 16-week quarter is keyed and deduplicated
+#      as one (#47).
+PARSER_VERSION = 3
 
 
 def _write_parquet_atomic(

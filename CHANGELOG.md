@@ -66,7 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or by hand) is reused as before, with a warning; `--force` / `force=True`
   still always re-parses.
 - **The provenance records the parser version** (`pitedgar.store.PARSER_VERSION`,
-  now 2): a master parsed by another version, or recorded before the version
+  now 3): a master parsed by another version, or recorded before the version
   existed, is stale, so the next `pitedgar build` re-parses a master built
   before #44.
 - `parse_all` accepts the issuer map with ticker as a column and with integer
@@ -85,15 +85,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   use `pit_sic.parquet` for industry as of a date. The column is unchanged.
 
 ### Fixed
+- **A 16-week quarter is a quarter** (#47). Issuers on a 52-week calendar of
+  4-week periods report one 16-week quarter a year (the Q1 of AAP, ACI, KR,
+  JACK; the Q4 of COST): 111 days from start to end, over the 105-day quarterly
+  bound, so every four-quarter window missed a quarter and, since #46, they had
+  no TTM at all. `periods.Q_MAX` is now 112, for the quarter's duration and for
+  the gap between consecutive quarter ends; a missing quarter still fails the
+  gap (two quarters are at least 168 days). The 17-week quarter of a 53-week year
+  (118 days) is left out: 113–121 days is mostly stub periods around a merger or
+  an emergence from bankruptcy. `history(freq="Q")` and the methods keeping one
+  value per period end now treat 106–112-day periods as quarters. The parser
+  keys them as quarters too, so `PARSER_VERSION` is 3 and the next
+  `pitedgar build` re-parses.
 - **TTM sums four consecutive quarters** (#46). `ttm()` and
   `ttm_cross_section()` summed the four latest quarter ends whenever they
   spanned at most 400 days, so a fiscal year whose Q4 is neither tagged nor
   derivable gave Q1–Q3 plus the next Q1 (AIG at 2010-05-07), and a second end
   inside one quarter counted that quarter twice. Adjacent ends must now lie
-  `Q_MIN`–`Q_MAX` (60–105) days apart; otherwise that filing gives no TTM, and
-  `ttm_cross_section` keeps the previous one with its own `filed` and
-  `age_days` (NaN if there is none). `max_ttm_span_days` still caps the span,
-  and `None` still turns the guard off.
+  `Q_MIN`–`Q_MAX` (60–105; 60–112 since #47) days apart; otherwise that filing
+  gives no TTM, and `ttm_cross_section` keeps the previous one with its own
+  `filed` and `age_days` (NaN if there is none). `max_ttm_span_days` still caps
+  the span, and `None` still turns the guard off.
 - **A Q4 is derived when Q1–Q3 are complete only after the 10-K** (#46). The Q4
   (annual − Q1 − Q2 − Q3) used to need the three quarters filed by the 10-K
   date, so a first XBRL year, whose Q1 arrives as next year's comparative, had
