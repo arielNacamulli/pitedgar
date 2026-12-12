@@ -83,6 +83,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `build_cik_map`'s docstring now flags that its `sic` column is the issuer's
   SIC on the day the ticker was resolved (look-ahead if used historically);
   use `pit_sic.parquet` for industry as of a date. The column is unchanged.
+- `examples/fetch_earnings.py` uses the library's TTM (`PitQuery.ttm`) and
+  parser instead of its own 4-quarter sum, whose 400-day span check let a
+  missing quarter through (#47). It takes `--identity` like the other examples
+  and no longer shows EPS, which summed quarterly EPS.
 
 ### Fixed
 - **A TTM is re-dated only when it changes** (#47). `ttm()` and
