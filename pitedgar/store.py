@@ -139,7 +139,8 @@ _PROVENANCE_KEY = b"pitedgar.provenance"
 #      ending the same day, are both kept, and an aliased concept keeps a 10-Q's
 #      discrete quarter over its year-to-date figure (#44).
 #   3: a period of 106-112 days is a quarter, so a 16-week quarter is keyed and deduplicated
-#      as one (#47).
+#      as one; the fallback aliases (config.FALLBACK_CONCEPT_ALIASES) fill operating cash flow
+#      from its continuing-operations tag where a filing has no total (#47).
 PARSER_VERSION = 3
 
 

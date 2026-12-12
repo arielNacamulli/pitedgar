@@ -16,6 +16,7 @@ from tqdm import tqdm
 from pitedgar.config import (
     CONCEPT_ALIAS_PRIORITY,
     CONCEPT_ALIASES,
+    FALLBACK_CONCEPT_ALIASES,
     LOSSY_CONCEPT_ALIASES,
     PitEdgarConfig,
 )
@@ -113,6 +114,12 @@ def parse_company(
         lossy_alias_map: lossy alias dict (defaults to ``{}``). Rows produced via a
                          lossy alias carry the original tag in ``alias_source``.
 
+    The fallback aliases (``FALLBACK_CONCEPT_ALIASES``) are read whatever ``lossy_alias_map``
+    says: after the non-lossy aliases and before the lossy ones, their rows carrying the
+    original tag in ``alias_source``. A canonical concept takes an alias's fact only where no
+    tag before it has that fact in the same filing (see ``_union_aliases``). Reading every
+    concept (``concepts`` None), a fallback tag also stays a concept of its own.
+
     Returns:
         DataFrame with columns: ticker, cik, concept, start, end, duration_days,
         filed, val, form, accn, scale_corrected, alias_source.
@@ -124,8 +131,9 @@ def parse_company(
     """
     effective_alias_map: dict[str, str] = CONCEPT_ALIASES if alias_map is None else alias_map
     effective_lossy_map: dict[str, str] = lossy_alias_map if lossy_alias_map is not None else {}
-    combined_alias_map: dict[str, str] = {**effective_alias_map, **effective_lossy_map}
-    lossy_tags: set[str] = set(effective_lossy_map)
+    # Aliases whose rows record their tag in alias_source: the fallbacks, always, then the lossy ones.
+    recorded_map: dict[str, str] = {**FALLBACK_CONCEPT_ALIASES, **effective_lossy_map}
+    combined_alias_map: dict[str, str] = {**effective_alias_map, **recorded_map}
     warned_lossy: set[str] = set()
 
     json_path = facts_dir / f"CIK{cik_padded}.json"
@@ -146,19 +154,19 @@ def parse_company(
             full_name = f"us-gaap:{short_name}"
             canonical = combined_alias_map.get(full_name, full_name)
             canonical_set.add(canonical)
+            if full_name in FALLBACK_CONCEPT_ALIASES:
+                canonical_set.add(full_name)
         concepts = sorted(canonical_set)
 
     rows: list[dict] = []
 
     # Build reverse alias map: canonical -> [alias, ...] in explicit priority order.
     # CONCEPT_ALIAS_PRIORITY is the source of truth for non-lossy ordering;
-    # lossy aliases (when enabled) are appended after the priority-ordered aliases.
+    # recorded aliases (the fallbacks, then the lossy ones when enabled) are appended after it.
     alias_lookup: dict[str, list[str]] = {c: list(CONCEPT_ALIAS_PRIORITY.get(c, [])) for c in concepts}
-    # Append lossy alias candidates to the lookup for canonicals that have them,
-    # so the candidate loop picks them up when lossy_alias_map is non-empty.
-    for lossy_alias, canonical in effective_lossy_map.items():
-        if canonical in alias_lookup and lossy_alias not in alias_lookup[canonical]:
-            alias_lookup[canonical].append(lossy_alias)
+    for recorded_alias, canonical in recorded_map.items():
+        if canonical in alias_lookup and recorded_alias not in alias_lookup[canonical]:
+            alias_lookup[canonical].append(recorded_alias)
 
     for concept_full in concepts:
         candidates = [concept_full, *alias_lookup.get(concept_full, [])]
@@ -186,10 +194,10 @@ def parse_company(
             if not unit_entries:
                 continue
 
-            is_lossy = candidate_full in lossy_tags
-            alias_source_value: str | None = candidate_full if is_lossy else None
+            is_recorded = candidate_full != concept_full and candidate_full in recorded_map
+            alias_source_value: str | None = candidate_full if is_recorded else None
 
-            if is_lossy and candidate_full not in warned_lossy:
+            if is_recorded and candidate_full in effective_lossy_map and candidate_full not in warned_lossy:
                 logger.warning(
                     f"CIK {cik_padded}: lossy alias {candidate_full!r} → "
                     f"{concept_full!r}; rows will have alias_source set."

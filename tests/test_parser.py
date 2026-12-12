@@ -1428,6 +1428,103 @@ def test_non_lossy_alias_unmarked(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Fallback aliases: operating cash flow of continuing operations (#47)
+# ---------------------------------------------------------------------------
+
+OCF = "us-gaap:NetCashProvidedByUsedInOperatingActivities"
+OCF_CONTINUING = "us-gaap:NetCashProvidedByUsedInOperatingActivitiesContinuingOperations"
+
+
+def _write_facts(tmp_path, cik: str, tags: dict[str, list[tuple]]) -> None:
+    """A companyfacts file from ``{"us-gaap:Tag": [(start, end, filed, val, form, accn), ...]}``."""
+    facts = {
+        tag.removeprefix("us-gaap:"): {
+            "units": {
+                "USD": [
+                    {"start": a, "end": b, "filed": f, "val": v, "form": form, "accn": accn}
+                    for a, b, f, v, form, accn in entries
+                ]
+            }
+        }
+        for tag, entries in tags.items()
+    }
+    (tmp_path / f"CIK{cik}.json").write_text(json.dumps({"facts": {"us-gaap": facts}}), encoding="utf-8")
+
+
+def _sources(df: pd.DataFrame) -> list:
+    return [None if pd.isna(s) else s for s in df["alias_source"]]
+
+
+# ABBV ($m): the FY2017 10-K tagged the year only under the continuing-operations tag, its
+# 10-Qs the total; the FY2019 10-K tagged the total, FY2017 among its comparatives.
+ABBV_OCF = {
+    OCF: [
+        ("2017-01-01", "2017-09-30", "2017-11-03", 7_154.0, "10-Q", "Q3-17"),
+        ("2017-01-01", "2017-12-31", "2020-02-21", 9_960.0, "10-K", "K-19"),
+        ("2019-01-01", "2019-12-31", "2020-02-21", 13_324.0, "10-K", "K-19"),
+    ],
+    OCF_CONTINUING: [
+        ("2016-01-01", "2016-12-31", "2018-02-16", 7_041.0, "10-K", "K-17"),
+        ("2017-01-01", "2017-12-31", "2018-02-16", 9_960.0, "10-K", "K-17"),
+        ("2019-01-01", "2019-12-31", "2020-02-21", 13_000.0, "10-K", "K-19"),
+    ],
+}
+
+
+def test_fallback_alias_fills_a_period_only_the_continuing_operations_tag_has(tmp_path):
+    """The FY2017 10-K's year comes from the fallback, recorded; the 10-Q's total is untouched.
+
+    The FY2019 10-K repeats FY2017 unchanged under the total tag: an unchanged comparative.
+    """
+    _write_facts(tmp_path, "0001551152", ABBV_OCF)
+    df = parse_company("0001551152", [OCF], tmp_path, ["10-K", "10-Q"])
+    got = df[df["end"] <= "2017-12-31"]
+    assert list(
+        zip(got["end"].astype(str), got["filed"].astype(str), got["val"], _sources(got), strict=True)
+    ) == [
+        ("2017-09-30", "2017-11-03", 7_154.0, None),
+        ("2016-12-31", "2018-02-16", 7_041.0, OCF_CONTINUING),
+        ("2017-12-31", "2018-02-16", 9_960.0, OCF_CONTINUING),
+    ]
+
+
+def test_canonical_beats_the_fallback_alias_in_the_same_filing(tmp_path):
+    """The FY2019 10-K tags both: the total (13,324) is the fact, not continuing operations."""
+    _write_facts(tmp_path, "0001551152", ABBV_OCF)
+    df = parse_company("0001551152", [OCF], tmp_path, ["10-K", "10-Q"])
+    fy2019 = df[df["end"] == "2019-12-31"]
+    assert list(zip(fy2019["val"], _sources(fy2019), strict=True)) == [(13_324.0, None)]
+
+
+def test_fallback_tag_stays_a_concept_of_its_own(tmp_path):
+    """Parsing every concept, the continuing-operations series keeps all its values."""
+    _write_facts(tmp_path, "0001551152", ABBV_OCF)
+    df = parse_company("0001551152", None, tmp_path, ["10-K", "10-Q"])
+    own = df[df["concept"] == OCF_CONTINUING]
+    assert own["val"].tolist() == [7_041.0, 9_960.0, 13_000.0]
+    assert _sources(own) == [None, None, None]
+    assert len(df[df["concept"] == OCF]) == 4
+
+
+@pytest.mark.parametrize("lossy_aliases_enabled", [False, True])
+def test_default_build_reads_the_fallback_alias(tmp_path, lossy_aliases_enabled):
+    """A default build fills the canonical from the fallback; enabling lossy aliases keeps it."""
+    facts_dir = tmp_path / "companyfacts"
+    facts_dir.mkdir()
+    _write_facts(facts_dir, "0001551152", ABBV_OCF)
+    cfg = PitEdgarConfig(
+        edgar_identity="Test test@example.com",
+        data_dir=tmp_path,
+        facts_dir=facts_dir,
+        lossy_aliases_enabled=lossy_aliases_enabled,
+    )
+    master = parse_all(cfg, pd.DataFrame({"cik": ["1551152"]}, index=pd.Index(["ABBV"], name="ticker")))
+    filled = master[(master["concept"] == OCF) & master["alias_source"].notna()]
+    assert filled["alias_source"].unique().tolist() == [OCF_CONTINUING]
+    assert filled["end"].dt.year.tolist() == [2016, 2017]
+
+
+# ---------------------------------------------------------------------------
 # M1 alias priority (issue #25)
 # ---------------------------------------------------------------------------
 

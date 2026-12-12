@@ -97,6 +97,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value per period end now treat 106–112-day periods as quarters. The parser
   keys them as quarters too, so `PARSER_VERSION` is 3 and the next
   `pitedgar build` re-parses.
+- **Operating cash flow tagged only for continuing operations is read** (#47).
+  Some 10-Ks tag the year only as
+  `NetCashProvidedByUsedInOperatingActivitiesContinuingOperations` (ABBV
+  FY2016–FY2018), so `NetCashProvidedByUsedInOperatingActivities` had no annual,
+  no Q4 could be derived, and the TTM was lost: the largest cause of lost
+  operating-cash-flow TTM. The tag is now a fallback alias
+  (`pitedgar.config.FALLBACK_CONCEPT_ALIASES`): lossy, since it leaves out
+  discontinued operations, but read by default, whatever
+  `lossy_aliases_enabled` says. It fills the total only where a filing has no
+  total for that period, and those rows carry the tag in `alias_source`. The
+  tag also stays a concept of its own. `ProfitLoss` → `NetIncomeLoss` is
+  unchanged (opt-in). `PARSER_VERSION` is 3.
 - **TTM sums four consecutive quarters** (#46). `ttm()` and
   `ttm_cross_section()` summed the four latest quarter ends whenever they
   spanned at most 400 days, so a fiscal year whose Q4 is neither tagged nor

@@ -35,7 +35,8 @@ DEFAULT_CONCEPTS = [
 #
 # Only genuinely synonymous / deprecated tags belong here. Tags that are financially
 # non-equivalent to their canonical target are in LOSSY_CONCEPT_ALIASES below and
-# require opt-in via PitEdgarConfig.lossy_aliases_enabled.
+# require opt-in via PitEdgarConfig.lossy_aliases_enabled, or, read by default as a
+# recorded fallback, in FALLBACK_CONCEPT_ALIASES.
 CONCEPT_ALIAS_PRIORITY: dict[str, list[str]] = {
     # --- Revenue family -> us-gaap:Revenues ---
     # Post-ASC 606 standard tag (mandatory from 2018 onward) has highest priority;
@@ -89,6 +90,25 @@ LOSSY_CONCEPT_ALIASES: dict[str, str] = {
     "us-gaap:LongTermDebtNoncurrent": "us-gaap:LongTermDebt",
 }
 
+# Fallback aliases: lossy too, but always read (#47), because they fill a canonical concept
+# only where the filer tagged nothing else for that period.
+#
+#   NetCashProvidedByUsedInOperatingActivitiesContinuingOperations
+#       → NetCashProvidedByUsedInOperatingActivities
+#       Excludes the operating cash flow of discontinued operations. Some 10-Ks tag the
+#       year only under it (ABBV FY2016-FY2018), so the annual was missing and no Q4 could
+#       be derived: the largest cause of lost operating-cash-flow TTM.
+#
+# Like a lossy alias, a fallback fills the canonical concept only where neither it nor an
+# alias before it has the fact in the same filing (concept, end, period kind, filed, form),
+# and its rows carry the original tag in `alias_source`. Unlike one, it is read whatever
+# PitEdgarConfig.lossy_aliases_enabled says, and the tag stays a concept of its own too, so
+# the master keeps every value it had. A change to this map changes the rows the parser
+# keeps: bump pitedgar.store.PARSER_VERSION.
+FALLBACK_CONCEPT_ALIASES: dict[str, str] = {
+    "us-gaap:NetCashProvidedByUsedInOperatingActivitiesContinuingOperations": "us-gaap:NetCashProvidedByUsedInOperatingActivities",
+}
+
 # Amendments (10-K/A, 10-Q/A) carry corrected — and often substantially restated —
 # data; they are typically filed weeks or months after the original. Foreign private
 # issuers file annual reports on Form 20-F (and amendments on 20-F/A). We include all
@@ -114,6 +134,7 @@ class PitEdgarConfig(BaseModel):
     forms: list[str] = DEFAULT_FORMS
     scale_correction: Literal["off", "auto", "force"] = "off"
     scale_correction_threshold: float = 1_000_000.0
+    # Read LOSSY_CONCEPT_ALIASES too. FALLBACK_CONCEPT_ALIASES are read either way.
     lossy_aliases_enabled: bool = False
     max_extracted_bytes: int = 25 * 1024**3  # 25 GiB decompressed-size cap (zip-bomb guard)
 
