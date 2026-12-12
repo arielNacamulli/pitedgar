@@ -742,9 +742,10 @@ class PitQuery:
         quarters as of that date (no look-ahead bias). A filing date gives a row
         only when the TTM changes, in value or in the quarters it covers (#47): a
         filing restating a quarter outside the window does not re-date the TTM.
-        Rows with fewer than min_periods available quarters are dropped, and so are rows whose quarters
-        are not consecutive (#46): a fiscal year whose Q4 is neither tagged nor
-        derivable gives no TTM until four consecutive quarters are known again.
+        Rows with fewer than min_periods available quarters are dropped, and so
+        are rows whose quarters are not consecutive (#46): a fiscal year whose Q4
+        is neither tagged nor derivable gives no TTM until four consecutive
+        quarters are known again.
 
         Args:
             ticker:              company ticker symbol.

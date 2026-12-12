@@ -99,9 +99,9 @@ LOSSY_CONCEPT_ALIASES: dict[str, str] = {
 #       year only under it (ABBV FY2016-FY2018), so the annual was missing and no Q4 could
 #       be derived: the largest cause of lost operating-cash-flow TTM.
 #
-# Like a lossy alias, a fallback fills the canonical concept only where neither it nor an
-# alias before it has the fact in the same filing (concept, end, period kind, filed, form),
-# and its rows carry the original tag in `alias_source`. Unlike one, it is read whatever
+# Like a lossy alias, a fallback fills the canonical concept only where neither the canonical
+# tag nor a non-lossy alias has the fact in the same filing (concept, end, period kind, filed,
+# form), and its rows carry the original tag in `alias_source`. Unlike one, it is read whatever
 # PitEdgarConfig.lossy_aliases_enabled says, and the tag stays a concept of its own too, so
 # the master keeps every value it had. A change to this map changes the rows the parser
 # keeps: bump pitedgar.store.PARSER_VERSION.
