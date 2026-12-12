@@ -2100,7 +2100,9 @@ def test_derive_q4_absurd_value_warning_renders_its_values():
     text = messages[0]
     assert "%" not in text
     assert "fy_end=2023-12-31" in text
-    assert "-399.6" in text and "annual=0.4" in text and "Q1-Q3=150" in text
+    assert "-399.6" in text
+    assert "annual=0.4" in text
+    assert "Q1-Q3=150" in text
 
 
 # ---------------------------------------------------------------------------
