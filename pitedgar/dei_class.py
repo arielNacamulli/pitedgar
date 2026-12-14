@@ -146,8 +146,9 @@ def extract_cover_shares(archive: str | Path) -> pd.DataFrame:
             "filed": pd.to_datetime(df["filed"], format="%Y%m%d"),
             "period": pd.to_datetime(df["period"], format="%Y%m%d", errors="coerce"),
             "end": ddate - pd.to_timedelta(df["datp"].astype(float).round(), unit="D"),
-            "axis": pairs.str[0].where(single, None),
-            "member": pairs.str[1].where(single, None),
+            # None, not NaN, outside a single dimension; pandas-stubs takes no None as `other`.
+            "axis": pairs.str[0].where(single, None),  # type: ignore[call-overload]
+            "member": pairs.str[1].where(single, None),  # type: ignore[call-overload]
             "segments": df["segments"],
             "val": df["value"].astype(float),
         }

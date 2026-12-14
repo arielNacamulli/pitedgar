@@ -454,7 +454,7 @@ def _ttm_events(
     Returns DataFrame with columns: filed, ttm_val, n_periods, ttm_end_min, ttm_end_max.
     """
     state: dict = {}  # {end_timestamp: val}
-    rows = []
+    rows: list[dict] = []
     filed_arr = grp["filed"].to_numpy()
     end_arr = grp["end"].to_numpy()
     val_arr = grp["val"].to_numpy()
