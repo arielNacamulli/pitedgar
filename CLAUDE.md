@@ -48,4 +48,4 @@ This is a 4-stage point-in-time financial data pipeline for SEC EDGAR data. "Poi
 
 **Data flow:** `data/ticker_cik_map.parquet` → `data/companyfacts/*.json` → `data/pit_financials.parquet`
 
-**Unit selection in parser:** EPS/share-count concepts use `"shares"` units; all other concepts use `"USD"`.
+**Unit selection in parser:** a tag is read under the first of its units the companyfacts entry has. EPS reads `"USD/shares"`, then `"shares"`, then `"USD"`; share counts (`CommonStockSharesOutstanding`) `"shares"` first; every other concept `"USD"`, then `"shares"`, then `"USD/shares"` (#49). Per-share and share rows get the tight comparison tolerance and are never scale-corrected.

@@ -89,6 +89,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and no longer shows EPS, which summed quarterly EPS.
 
 ### Fixed
+- **Per-share amounts are read** (#49). companyfacts files them under the unit
+  `USD/shares`, which the parser never tried, so `EarningsPerShareBasic` held
+  only what a filer put under another unit. The EPS concepts now read
+  `USD/shares` first (then `shares`, where a few filers put EPS by mistake,
+  then `USD`); every other concept keeps `USD`, then `shares`, and reads
+  `USD/shares` last, so a per-share concept tagged only there is read and no
+  concept that had a `USD` or `shares` unit changes. Per-share rows are
+  compared with the tight tolerance and never scale-corrected. On the
+  2026-12-09 companyfacts (1,559 issuers): `EarningsPerShareBasic` 32 rows in
+  6 issuers → 105,012 in 1,472, `EarningsPerShareDiluted` 34 in 7 → 105,434
+  in 1,473; 111 per-share concepts appear (186,729 rows), 19 more grow
+  (dividends per share, par values, per-share income from continuing
+  operations).
+- **Net income from continuing operations fills a missing `NetIncomeLoss`**
+  (#49). `IncomeLossFromContinuingOperations` (attributable to the parent,
+  without discontinued operations) is a fallback alias of `NetIncomeLoss`,
+  like the continuing-operations operating cash flow of #47: read by
+  default, only where a filing tags no `NetIncomeLoss` for the period, its
+  rows carrying the tag in `alias_source`; the tag stays a concept of its
+  own. On the same companyfacts it adds 3,525 rows (2,650 facts, 726 annual
+  rows) in 201 issuers, 8 of which had no `NetIncomeLoss` at all.
+  `PARSER_VERSION` is 4 for both, and the next `pitedgar build` re-parses:
+  the master grows from 15,382,007 to 16,068,313 rows.
 - **A TTM is re-dated only when it changes** (#47). `ttm()` and
   `ttm_cross_section()` emitted a TTM at every filing date, so a filing that
   only restates an old quarter, outside the four-quarter window, re-emitted
