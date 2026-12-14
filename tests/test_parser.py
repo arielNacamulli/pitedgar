@@ -1525,6 +1525,52 @@ def test_default_build_reads_the_fallback_alias(tmp_path, lossy_aliases_enabled)
 
 
 # ---------------------------------------------------------------------------
+# Fallback alias: net income from continuing operations (#49)
+# ---------------------------------------------------------------------------
+
+NET_INCOME = "us-gaap:NetIncomeLoss"
+NET_INCOME_CONTINUING = "us-gaap:IncomeLossFromContinuingOperations"
+PROFIT_LOSS = "us-gaap:ProfitLoss"
+
+# One issuer ($): its FY2018 10-K tagged the year only under the continuing-operations tag
+# (and ProfitLoss), its FY2019 10-K both the bottom line and continuing operations.
+CONTINUING_ONLY = {
+    NET_INCOME: [
+        ("2018-07-01", "2018-09-30", "2018-11-01", 210.0, "10-Q", "Q3-18"),
+        ("2019-01-01", "2019-12-31", "2020-02-20", 900.0, "10-K", "K-19"),
+    ],
+    NET_INCOME_CONTINUING: [
+        ("2018-01-01", "2018-12-31", "2019-02-21", 800.0, "10-K", "K-18"),
+        ("2019-01-01", "2019-12-31", "2020-02-20", 950.0, "10-K", "K-19"),
+    ],
+    PROFIT_LOSS: [
+        ("2018-01-01", "2018-12-31", "2019-02-21", 820.0, "10-K", "K-18"),
+    ],
+}
+
+
+@pytest.mark.parametrize("lossy_aliases_enabled", [False, True])
+def test_continuing_operations_income_fills_a_year_without_net_income(tmp_path, lossy_aliases_enabled):
+    """FY2018 comes from the fallback, recorded, before ProfitLoss; FY2019's own net income wins."""
+    _write_facts(tmp_path, "0000000777", CONTINUING_ONLY)
+    lossy = LOSSY_CONCEPT_ALIASES if lossy_aliases_enabled else None
+    df = parse_company("0000000777", [NET_INCOME], tmp_path, ["10-K", "10-Q"], lossy_alias_map=lossy)
+    assert list(zip(df["end"].astype(str), df["val"], _sources(df), strict=True)) == [
+        ("2018-09-30", 210.0, None),
+        ("2018-12-31", 800.0, NET_INCOME_CONTINUING),
+        ("2019-12-31", 900.0, None),
+    ]
+
+
+def test_continuing_operations_income_stays_a_concept_of_its_own(tmp_path):
+    _write_facts(tmp_path, "0000000777", CONTINUING_ONLY)
+    df = parse_company("0000000777", None, tmp_path, ["10-K", "10-Q"])
+    own = df[df["concept"] == NET_INCOME_CONTINUING]
+    assert own["val"].tolist() == [800.0, 950.0]
+    assert _sources(own) == [None, None]
+
+
+# ---------------------------------------------------------------------------
 # Per-share amounts under the unit USD/shares (#49)
 # ---------------------------------------------------------------------------
 

@@ -142,7 +142,7 @@ _PROVENANCE_KEY = b"pitedgar.provenance"
 #      as one; the fallback aliases (config.FALLBACK_CONCEPT_ALIASES) fill operating cash flow
 #      from its continuing-operations tag where a filing has no total (#47).
 #   4: per-share amounts filed under the unit "USD/shares" are read, EPS first among its
-#      units (#49).
+#      units (#49); IncomeLossFromContinuingOperations is a fallback alias of NetIncomeLoss.
 PARSER_VERSION = 4
 
 

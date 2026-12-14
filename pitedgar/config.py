@@ -99,6 +99,11 @@ LOSSY_CONCEPT_ALIASES: dict[str, str] = {
 #       year only under it (ABBV FY2016-FY2018), so the annual was missing and no Q4 could
 #       be derived: the largest cause of lost operating-cash-flow TTM.
 #
+#   IncomeLossFromContinuingOperations → NetIncomeLoss
+#       Attributable to the parent, like NetIncomeLoss, but excludes discontinued operations.
+#       Some filers tag a period's bottom line only under it, with no NetIncomeLoss in the
+#       same filing (#47, #49).
+#
 # Like a lossy alias, a fallback fills the canonical concept only where neither the canonical
 # tag nor a non-lossy alias has the fact in the same filing (concept, end, period kind, filed,
 # form), and its rows carry the original tag in `alias_source`. Unlike one, it is read whatever
@@ -107,6 +112,7 @@ LOSSY_CONCEPT_ALIASES: dict[str, str] = {
 # keeps: bump pitedgar.store.PARSER_VERSION.
 FALLBACK_CONCEPT_ALIASES: dict[str, str] = {
     "us-gaap:NetCashProvidedByUsedInOperatingActivitiesContinuingOperations": "us-gaap:NetCashProvidedByUsedInOperatingActivities",
+    "us-gaap:IncomeLossFromContinuingOperations": "us-gaap:NetIncomeLoss",
 }
 
 # Amendments (10-K/A, 10-Q/A) carry corrected — and often substantially restated —
