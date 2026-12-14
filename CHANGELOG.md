@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-14
+
 ### Added
 - **Cover-page share counts per share class** (#45): `pitedgar dei-class`
   builds `dei_class_shares.parquet`. For each XBRL filing it holds every
@@ -197,6 +199,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fallback to `pit_financials.parquet` worked. Both files are now read correctly.
 - Every pipeline write (issuer map, master, dei shares, PIT SIC and its report)
   is atomic: `.tmp` sidecar plus rename.
+
+### Tooling
+- The CI's mypy step passes again: it had failed since 2026-12-12 on three
+  errors from the pandas stubs and an unannotated list.
 
 ## [0.4.0] - 2026-04-25
 
