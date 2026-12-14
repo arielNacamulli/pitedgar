@@ -141,7 +141,9 @@ _PROVENANCE_KEY = b"pitedgar.provenance"
 #   3: a period of 106-112 days is a quarter, so a 16-week quarter is keyed and deduplicated
 #      as one; the fallback aliases (config.FALLBACK_CONCEPT_ALIASES) fill operating cash flow
 #      from its continuing-operations tag where a filing has no total (#47).
-PARSER_VERSION = 3
+#   4: per-share amounts filed under the unit "USD/shares" are read, EPS first among its
+#      units (#49).
+PARSER_VERSION = 4
 
 
 def _write_parquet_atomic(

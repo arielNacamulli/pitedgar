@@ -1525,6 +1525,139 @@ def test_default_build_reads_the_fallback_alias(tmp_path, lossy_aliases_enabled)
 
 
 # ---------------------------------------------------------------------------
+# Per-share amounts under the unit USD/shares (#49)
+# ---------------------------------------------------------------------------
+
+AAPL_CIK = "0000320193"  # the aapl_fy2023 fixture (conftest)
+EPS_BASIC = "us-gaap:EarningsPerShareBasic"
+EPS_DILUTED = "us-gaap:EarningsPerShareDiluted"
+DPS = "us-gaap:CommonStockDividendsPerShareDeclared"
+
+
+def _write_units(tmp_path, cik: str, tags: dict[str, dict[str, list[tuple]]]) -> None:
+    """A companyfacts file from ``{"Tag": {"unit": [(start, end, filed, val, form, accn), ...]}}``."""
+    facts = {
+        tag: {
+            "units": {
+                unit: [
+                    {"start": a, "end": b, "filed": f, "val": v, "form": form, "accn": accn}
+                    for a, b, f, v, form, accn in entries
+                ]
+                for unit, entries in units.items()
+            }
+        }
+        for tag, units in tags.items()
+    }
+    (tmp_path / f"CIK{cik}.json").write_text(json.dumps({"facts": {"us-gaap": facts}}), encoding="utf-8")
+
+
+def _facts(df: pd.DataFrame, concept: str) -> list[tuple]:
+    got = df[df["concept"] == concept]
+    return list(zip(got["end"].astype(str), got["filed"].astype(str), got["val"], strict=True))
+
+
+def test_eps_is_read_from_the_per_share_unit(aapl_fy2023):
+    """Each fiscal year once, at its first 10-K; the Q3 10-Q's quarter beats its nine months."""
+    df = parse_company(AAPL_CIK, [EPS_BASIC, EPS_DILUTED], aapl_fy2023, ["10-K", "10-Q"])
+    assert _facts(df, EPS_BASIC) == [
+        ("2022-09-24", "2022-10-28", 6.15),
+        ("2023-07-01", "2023-08-04", 1.27),
+        ("2023-09-30", "2023-11-03", 6.16),
+    ]
+    assert _facts(df, EPS_DILUTED) == [
+        ("2022-09-24", "2022-10-28", 6.11),
+        ("2023-07-01", "2023-08-04", 1.26),
+        ("2023-09-30", "2023-11-03", 6.13),
+    ]
+
+
+def test_a_default_build_reads_every_per_share_concept(aapl_fy2023):
+    """Parsing every concept, a per-share concept tagged only under USD/shares is there too."""
+    df = parse_company(AAPL_CIK, None, aapl_fy2023, ["10-K", "10-Q"])
+    assert _facts(df, DPS) == [
+        ("2022-09-24", "2022-10-28", 0.90),
+        ("2023-07-01", "2023-08-04", 0.24),
+        ("2023-09-30", "2023-11-03", 0.94),
+    ]
+
+
+def test_eps_prefers_the_per_share_unit_to_a_mistagged_one(tmp_path):
+    _write_units(
+        tmp_path,
+        "0000000888",
+        {
+            "EarningsPerShareBasic": {
+                "shares": [("2023-01-01", "2023-12-31", "2024-02-01", 2_000_000.0, "10-K", "K")],
+                "USD/shares": [("2023-01-01", "2023-12-31", "2024-02-01", 1.25, "10-K", "K")],
+            }
+        },
+    )
+    df = parse_company("0000000888", [EPS_BASIC], tmp_path, ["10-K"])
+    assert df["val"].tolist() == [1.25]
+
+
+def test_a_concept_with_a_usd_unit_keeps_reading_it(tmp_path):
+    """USD/shares is the last unit of every other concept: what it read before stays."""
+    _write_units(
+        tmp_path,
+        "0000000888",
+        {
+            "EquityIssuancePerShareAmount": {
+                "USD": [("2023-03-01", "2023-03-01", "2023-05-01", 12.5, "10-Q", "Q")],
+                "USD/shares": [("2023-06-01", "2023-06-01", "2023-08-01", 13.0, "10-Q", "Q2")],
+            }
+        },
+    )
+    df = parse_company("0000000888", None, tmp_path, ["10-Q"])
+    assert df["val"].tolist() == [12.5]
+
+
+def test_a_per_share_restatement_under_half_a_cent_is_kept(tmp_path):
+    """A dividend of 0.0425 restated to 0.045: the tight tolerance sees the change."""
+    _write_units(
+        tmp_path,
+        "0000000888",
+        {
+            "CommonStockDividendsPerShareDeclared": {
+                "USD/shares": [
+                    ("2023-01-01", "2023-03-31", "2023-05-01", 0.0425, "10-Q", "Q1-23"),
+                    ("2023-01-01", "2023-03-31", "2024-05-01", 0.045, "10-Q", "Q1-24"),
+                ]
+            }
+        },
+    )
+    df = parse_company("0000000888", None, tmp_path, ["10-Q"])
+    assert df["val"].tolist() == [0.0425, 0.045]
+
+
+def test_force_scale_correction_never_scales_a_per_share_amount(aapl_fy2023):
+    df = parse_company(AAPL_CIK, None, aapl_fy2023, ["10-K", "10-Q"], scale_correction="force")
+    scaled = df[df["scale_corrected"]]
+    assert scaled["concept"].unique().tolist() == ["us-gaap:NetIncomeLoss"]
+    assert _facts(df, DPS)[-1] == ("2023-09-30", "2023-11-03", 0.94)
+    assert _facts(df, EPS_BASIC)[-1] == ("2023-09-30", "2023-11-03", 6.16)
+
+
+def test_auto_scale_correction_does_not_count_per_share_amounts(tmp_path):
+    """One small USD concept and a per-share one: below the two-concept trigger, nothing is scaled."""
+    _write_units(
+        tmp_path,
+        "0000000888",
+        {
+            "OtherNonoperatingIncomeExpense": {
+                "USD": [("2023-01-01", "2023-12-31", "2024-02-01", 500_000.0, "10-K", "K")]
+            },
+            "CommonStockDividendsPerShareDeclared": {
+                "USD/shares": [("2023-01-01", "2023-12-31", "2024-02-01", 0.94, "10-K", "K")]
+            },
+        },
+    )
+    df = parse_company("0000000888", None, tmp_path, ["10-K"], scale_correction="auto")
+    assert not df["scale_corrected"].any()
+    assert sorted(df["val"].tolist()) == [0.94, 500_000.0]
+
+
+# ---------------------------------------------------------------------------
 # M1 alias priority (issue #25)
 # ---------------------------------------------------------------------------
 
@@ -1812,18 +1945,15 @@ def test_dedup_share_concept_tolerates_float_drift(tmp_path):
 
 
 def test_preferred_units_share_concepts_ordering():
-    """Share concepts must prefer 'shares' first; all others must prefer 'USD' first."""
+    """EPS prefers 'USD/shares', share counts 'shares', everything else 'USD'; 'USD/shares' closes every list."""
     from pitedgar.parser import _preferred_units
 
-    # Share concepts — shares must come first
-    assert _preferred_units("EarningsPerShareBasic")[0] == "shares"
-    assert _preferred_units("EarningsPerShareDiluted")[0] == "shares"
-    assert _preferred_units("CommonStockSharesOutstanding")[0] == "shares"
-
-    # Non-share concepts — USD must come first
-    assert _preferred_units("Revenues")[0] == "USD"
-    assert _preferred_units("NetIncomeLoss")[0] == "USD"
-    assert _preferred_units("SomeUnknownConcept")[0] == "USD"
+    assert _preferred_units("EarningsPerShareBasic") == ["USD/shares", "shares", "USD"]
+    assert _preferred_units("EarningsPerShareDiluted") == ["USD/shares", "shares", "USD"]
+    assert _preferred_units("CommonStockSharesOutstanding") == ["shares", "USD", "USD/shares"]
+    assert _preferred_units("Revenues") == ["USD", "shares", "USD/shares"]
+    assert _preferred_units("NetIncomeLoss") == ["USD", "shares", "USD/shares"]
+    assert _preferred_units("SomeUnknownConcept") == ["USD", "shares", "USD/shares"]
 
 
 def test_unit_selection_supports_cross_class_alias(tmp_path, monkeypatch):

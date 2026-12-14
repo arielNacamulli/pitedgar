@@ -23,13 +23,23 @@ from pitedgar.config import (
 from pitedgar.periods import OTHER, QUARTERLY, period_kind
 from pitedgar.store import ArtefactStore, normalize_issuer_map
 
-# Units to attempt per concept, in priority order.
-# EPS and share concepts use "shares"; everything else USD.
-_SHARE_CONCEPTS = {
+# Units to attempt per concept, in priority order: a tag is read under the first of them its
+# companyfacts entry has, so one issuer's tag never mixes units. companyfacts files a per-share
+# amount under "USD/shares" (#49), a share count under "shares", money under "USD".
+# The EPS concepts read "USD/shares" first; "shares", where a few filers put EPS by mistake, is
+# their fallback. Every other concept keeps USD, then shares, and reads "USD/shares" last, so a
+# per-share concept tagged only there (dividends per share, option exercise prices, ...) is read
+# without changing what a concept with a USD or shares unit reads.
+_PER_SHARE_UNIT = "USD/shares"
+_PER_SHARE_CONCEPTS = {
     "EarningsPerShareBasic",
     "EarningsPerShareDiluted",
+}
+_SHARE_CONCEPTS = {
     "CommonStockSharesOutstanding",
 }
+# Concepts compared with the tight tolerance and never scale-corrected, whatever unit they came in.
+_SMALL_VALUE_CONCEPTS = _PER_SHARE_CONCEPTS | _SHARE_CONCEPTS
 
 
 # Rows per row group in pit_financials.parquet: pyarrow's default.
@@ -52,15 +62,20 @@ _COLUMNS = [
 ]
 
 
-def _values_equal_tol(a: pd.Series, b: pd.Series, concept: pd.Series) -> pd.Series:
-    """True where a ≈ b under concept-appropriate tolerance; NaN in b → False.
+def _is_small_value(concept: pd.Series, unit: pd.Series) -> pd.Series:
+    """True for rows holding a share count or a per-share amount: an EPS or share concept, or the per-share unit."""
+    return concept.str.split(":").str[-1].isin(_SMALL_VALUE_CONCEPTS) | (unit == _PER_SHARE_UNIT)
 
-    Share/EPS concepts use a tighter absolute tolerance (1e-6) since values
-    are small. All other (USD) concepts use atol=0.005 (half a cent) to absorb
-    1-ULP float representation drift between JSON serialisations.
+
+def _values_equal_tol(a: pd.Series, b: pd.Series, small: pd.Series) -> pd.Series:
+    """True where a ≈ b under value-appropriate tolerance; NaN in b → False.
+
+    Share counts and per-share amounts (``small``, see ``_is_small_value``) use a tighter
+    absolute tolerance (1e-6): a dividend of 0.0425 restated to 0.045 is a change. All other
+    (USD) values use atol=0.005 (half a cent) to absorb 1-ULP float representation drift
+    between JSON serialisations.
     """
-    is_share = concept.str.split(":").str[-1].isin(_SHARE_CONCEPTS)
-    atol = np.where(is_share, 1e-6, 0.005)
+    atol = np.where(small.to_numpy(dtype=bool), 1e-6, 0.005)
     # rtol=0: purely absolute tolerance. Using a non-zero rtol on USD values
     # would scale the tolerance with magnitude (e.g. rtol=1e-9 on $1B yields
     # $1 tolerance, swallowing genuine $1 restatements).
@@ -74,9 +89,11 @@ def _values_equal_tol(a: pd.Series, b: pd.Series, concept: pd.Series) -> pd.Seri
 
 
 def _preferred_units(concept_short: str) -> list[str]:
+    if concept_short in _PER_SHARE_CONCEPTS:
+        return [_PER_SHARE_UNIT, "shares", "USD"]
     if concept_short in _SHARE_CONCEPTS:
-        return ["shares", "USD"]
-    return ["USD", "shares"]
+        return ["shares", "USD", _PER_SHARE_UNIT]
+    return ["USD", "shares", _PER_SHARE_UNIT]
 
 
 def is_scale_corrected(df: pd.DataFrame) -> pd.Series:
@@ -187,9 +204,11 @@ def parse_company(
                     if u not in units_to_try:
                         units_to_try.append(u)
             unit_entries: list[dict] | None = None
+            unit_read = ""
             for unit_key in units_to_try:
                 if unit_key in units_dict:
                     unit_entries = units_dict[unit_key]
+                    unit_read = unit_key
                     break
             if not unit_entries:
                 continue
@@ -227,6 +246,7 @@ def parse_company(
                         "accn": accn,
                         "alias_source": alias_source_value,
                         "_aliased": len(candidates) > 1,
+                        "_unit": unit_read,
                     }
                 )
 
@@ -245,9 +265,10 @@ def parse_company(
 
     df = _union_aliases(df)
 
-    # Scale correction (config-driven, opt-in).
+    # Scale correction (config-driven, opt-in). Share counts and per-share amounts are never scaled.
     df["scale_corrected"] = False
-    usd_mask = ~df["concept"].str.split(":").str[-1].isin(_SHARE_CONCEPTS)
+    df["_small"] = _is_small_value(df["concept"], df["_unit"])
+    usd_mask = ~df["_small"]
 
     if scale_correction == "force":
         if usd_mask.any():
@@ -318,7 +339,7 @@ def _drop_unchanged_comparatives(df: pd.DataFrame) -> pd.DataFrame:
     fact = ["concept", "end", "_kind"]
     df = df.sort_values([*fact, "filed"])
     prev_val = df.groupby(fact, sort=False)["val"].shift(1)
-    keep = prev_val.isna() | ~_values_equal_tol(df["val"], prev_val, df["concept"])
+    keep = prev_val.isna() | ~_values_equal_tol(df["val"], prev_val, df["_small"])
     return df[keep].sort_values("filed", kind="stable").reset_index(drop=True)
 
 

@@ -87,3 +87,53 @@ def msft_fy2014(tmp_path):
     }
     (tmp_path / f"CIK{_MSFT_CIK}.json").write_text(json.dumps(facts), encoding="utf-8")
     return tmp_path
+
+
+# --- AAPL fiscal 2023 (Sept 2022 - Sept 2023), per-share amounts as filed (#49) -------------
+#
+# CIK 0000320193. companyfacts files per-share amounts under the unit "USD/shares". Each 10-K
+# repeats the prior year as a comparative; the Q3 10-Q tags the quarter and the nine months.
+
+AAPL_CIK = "0000320193"
+_AAPL_K2022 = ("0000320193-22-000108", "10-K", "2022-10-28")
+_AAPL_Q3_2023 = ("0000320193-23-000077", "10-Q", "2023-08-04")
+_AAPL_K2023 = ("0000320193-23-000106", "10-K", "2023-11-03")
+_AAPL_K2024 = ("0000320193-24-000123", "10-K", "2024-11-01")
+
+
+def _aapl_per_share(fy2022: float, nine_months: float, q3: float, fy2023: float) -> list[tuple]:
+    return [
+        ("2021-09-26", "2022-09-24", fy2022, _AAPL_K2022),
+        ("2021-09-26", "2022-09-24", fy2022, _AAPL_K2023),  # comparative, unchanged
+        ("2022-09-25", "2023-07-01", nine_months, _AAPL_Q3_2023),
+        ("2023-04-02", "2023-07-01", q3, _AAPL_Q3_2023),
+        ("2022-09-25", "2023-09-30", fy2023, _AAPL_K2023),
+        ("2022-09-25", "2023-09-30", fy2023, _AAPL_K2024),  # comparative, unchanged
+    ]
+
+
+@pytest.fixture
+def aapl_fy2023(tmp_path):
+    """A companyfacts directory holding the AAPL excerpt as ``CIK0000320193.json``."""
+    facts = {
+        "cik": 320193,
+        "entityName": "Apple Inc.",
+        "facts": {
+            "us-gaap": {
+                "EarningsPerShareBasic": {
+                    "units": {"USD/shares": _entries(_aapl_per_share(6.15, 4.69, 1.27, 6.16))}
+                },
+                "EarningsPerShareDiluted": {
+                    "units": {"USD/shares": _entries(_aapl_per_share(6.11, 4.67, 1.26, 6.13))}
+                },
+                "CommonStockDividendsPerShareDeclared": {
+                    "units": {"USD/shares": _entries(_aapl_per_share(0.90, 0.70, 0.24, 0.94))}
+                },
+                "NetIncomeLoss": {
+                    "units": {"USD": _entries([("2022-09-25", "2023-09-30", 96_995_000_000, _AAPL_K2023)])}
+                },
+            }
+        },
+    }
+    (tmp_path / f"CIK{AAPL_CIK}.json").write_text(json.dumps(facts), encoding="utf-8")
+    return tmp_path
